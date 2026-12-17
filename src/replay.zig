@@ -12,6 +12,7 @@ pub const Record = recording.Record;
 pub const Recording = recording.Recording;
 pub const VirtualClock = clock.VirtualClock;
 pub const Mismatch = compare.Mismatch;
+pub const firstMismatch = compare.firstMismatch;
 
 test {
     std.testing.refAllDecls(@This());
