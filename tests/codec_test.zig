@@ -239,3 +239,38 @@ test "rebuilt chunk indexes match the index fixtures and repeat exactly" {
         }
     }
 }
+
+test "the verified prefix of an incomplete fixture reads back cleanly" {
+    const gpa = std.testing.allocator;
+    for (byte_fixtures) |name| {
+        var fx = try Fixture.load(gpa, name);
+        defer fx.deinit(gpa);
+        var t = try format.read(gpa, fx.data);
+        defer t.deinit(gpa);
+        if (t.status != .incomplete) continue;
+        // Cutting at the verified end leaves a trace that stops on a clean
+        // chunk boundary with the same chunks and events.
+        var p = try format.read(gpa, fx.data[0..t.verified_end_offset]);
+        defer p.deinit(gpa);
+        try expectStr(name, "prefix reason", "missing_terminal", @tagName(p.reason));
+        try expectInt(name, "prefix chunks", t.chunks.items.len, p.chunks.items.len);
+        try expectInt(name, "prefix events", t.events.items.len, p.events.items.len);
+    }
+}
+
+test "the seeded fixture can be read from any indexed chunk" {
+    const gpa = std.testing.allocator;
+    var fx = try Fixture.load(gpa, "seeded-jobqueue");
+    defer fx.deinit(gpa);
+    var t = try format.read(gpa, fx.data);
+    defer t.deinit(gpa);
+    const entries = try format.rebuildIndex(gpa, fx.data);
+    defer gpa.free(entries);
+    // Every event at or after a tick lives in or after the chunk findTick picks.
+    for (0..13) |tick| {
+        const start = format.index.findTick(entries, tick).?;
+        for (t.events.items) |e| {
+            if (e.event.tick >= tick) try std.testing.expect(e.chunk >= entries[start].sequence);
+        }
+    }
+}
