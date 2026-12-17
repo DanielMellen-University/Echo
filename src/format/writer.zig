@@ -24,8 +24,16 @@ pub const Error = error{
     TooManyChunks,
 };
 
+pub const Options = struct {
+    header: FileHeader = .{},
+    /// A chunk is closed before an event would push its payload past this.
+    /// At most layout.max_chunk_payload, the limit readers enforce.
+    max_chunk_payload: u32 = layout.max_chunk_payload,
+};
+
 pub const Writer = struct {
     gpa: Allocator,
+    max_chunk_payload: u32,
     out: std.ArrayList(u8) = .empty,
     /// Payload of the event chunk being built.
     pending: std.ArrayList(u8) = .empty,
@@ -38,9 +46,10 @@ pub const Writer = struct {
     finished: bool = false,
 
     /// Starts a trace and writes its file header.
-    pub fn init(gpa: Allocator, header: FileHeader) Allocator.Error!Writer {
-        var w = Writer{ .gpa = gpa };
-        try w.out.appendSlice(gpa, &header.encode());
+    pub fn init(gpa: Allocator, options: Options) Allocator.Error!Writer {
+        std.debug.assert(options.max_chunk_payload <= layout.max_chunk_payload);
+        var w = Writer{ .gpa = gpa, .max_chunk_payload = options.max_chunk_payload };
+        try w.out.appendSlice(gpa, &options.header.encode());
         return w;
     }
 
@@ -50,13 +59,19 @@ pub const Writer = struct {
         self.* = undefined;
     }
 
-    /// Adds an event to the current chunk.
+    /// Adds an event to the current chunk, closing the chunk first if the
+    /// event would not fit. Events are never split across chunks.
     pub fn append(self: *Writer, ev: event.Event) Error!void {
         if (self.finished) return error.Finished;
         if (!ev.class.isKnown() and !ev.isOptional()) return error.UnknownRequiredClass;
         if (self.last) |last| {
             if (ev.tick < last.tick) return error.BackwardsTick;
             if (ev.tick == last.tick and ev.ordinal <= last.ordinal) return error.DuplicateOrdinal;
+        }
+        const len = ev.encodedLen();
+        if (len > self.max_chunk_payload) return error.EventTooLarge;
+        if (self.pending.items.len + len > self.max_chunk_payload or self.pending_count == std.math.maxInt(u32)) {
+            try self.endChunk();
         }
         if (self.pending_count == 0) self.pending_first_tick = ev.tick;
         try event.append(self.gpa, &self.pending, ev);
@@ -127,7 +142,7 @@ test "an empty trace is a header and a terminal chunk" {
 
 test "events go into numbered chunks and the terminal counts them" {
     const gpa = std.testing.allocator;
-    var w = try Writer.init(gpa, .{ .seed = 6 });
+    var w = try Writer.init(gpa, .{ .header = .{ .seed = 6 } });
     defer w.deinit();
     try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "in" });
     try w.append(.{ .class = .checkpoint, .tick = 0, .ordinal = 1, .payload = "cp" });
@@ -175,4 +190,25 @@ test "append rejects unknown classes unless they are optional" {
     try w.append(.{ .class = @fromBackingInt(@intCast(0x41)), .flags = event.flag_optional, .tick = 0, .ordinal = 0 });
     // A rejected event leaves no trace in the totals.
     try std.testing.expectEqual(@as(u64, 1), w.totals.event_count);
+}
+
+test "a full chunk is closed before the next event" {
+    const gpa = std.testing.allocator;
+    // Room for exactly two empty events per chunk.
+    var w = try Writer.init(gpa, .{ .max_chunk_payload = 2 * layout.event_header_len });
+    defer w.deinit();
+    for (0..5) |i| try w.append(.{ .class = .observation, .tick = i, .ordinal = 0 });
+    const trace = try w.finish();
+    defer gpa.free(trace);
+    try std.testing.expectEqual(@as(u64, 3), w.totals.event_chunk_count);
+    const first = try chunk.ChunkHeader.decode(trace[layout.file_header_len..][0..layout.chunk_header_len]);
+    try std.testing.expectEqual(@as(u32, 2), first.event_count);
+}
+
+test "an event larger than a chunk is rejected" {
+    const gpa = std.testing.allocator;
+    var w = try Writer.init(gpa, .{ .max_chunk_payload = 30 });
+    defer w.deinit();
+    try std.testing.expectError(error.EventTooLarge, w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "1234567" }));
+    try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "123456" });
 }
