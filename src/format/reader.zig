@@ -38,6 +38,9 @@ pub const Reason = enum {
     backwards_tick,
     /// Same tick as the previous event with an ordinal that is not higher.
     duplicate_ordinal,
+    /// The terminal chunk is malformed or its counts or final tick disagree
+    /// with the events that were read.
+    bad_terminal,
 };
 
 /// Running totals over the events of the verified chunks.
@@ -152,7 +155,12 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         if (crc != chunk.checksum(header_bytes, payload)) return t.stop(.corrupt, .bad_checksum, off);
         if (h.sequence != t.chunks.items.len) return t.stop(.corrupt, .sequence_mismatch, off);
 
-        if (h.chunk_type == .events) try readEvents(gpa, t, h, off, payload);
+        var term: ?Terminal = null;
+        switch (h.chunk_type) {
+            .events => try readEvents(gpa, t, h, off, payload),
+            .terminal => term = try checkTerminal(t, h, off, payload),
+            _ => {},
+        }
 
         try t.chunks.append(gpa, .{
             .sequence = h.sequence,
@@ -166,7 +174,7 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         const next = payload_end + layout.chunk_trailer_len;
         t.verified_end_offset = next;
         if (h.chunk_type == .terminal) {
-            t.terminal = Terminal.decode(payload) catch null;
+            t.terminal = term;
             if (next != data.len) return t.stop(.corrupt, .trailing_bytes, next);
             t.status = .complete;
             return;
@@ -214,6 +222,22 @@ fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usi
     }
     if (seen != h.event_count) return t.stop(.corrupt, .event_count_mismatch, chunk_offset);
     t.tally.event_chunks += 1;
+}
+
+/// The terminal record must match what was read: event chunks, all events,
+/// each known class, and the tick of the last event.
+fn checkTerminal(t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{Stop}!Terminal {
+    const term = Terminal.decode(payload) catch return t.stop(.corrupt, .bad_terminal, chunk_offset);
+    const y = t.tally;
+    const ok = h.event_count == 0 and
+        h.first_tick == y.finalTick() and
+        term.event_chunk_count == y.event_chunks and
+        term.event_count == y.events and
+        term.input_count == y.inputs and
+        term.observation_count == y.observations and
+        term.checkpoint_count == y.checkpoints;
+    if (!ok) return t.stop(.corrupt, .bad_terminal, chunk_offset);
+    return term;
 }
 
 const writer = @import("writer.zig");
@@ -465,4 +489,47 @@ test "unknown optional records are kept, counted, and ordered" {
     try std.testing.expectEqual(@as(u64, 1), t.tally.skipped_optional);
     try std.testing.expectEqual(@as(u64, 3), t.tally.events);
     try std.testing.expectEqual(@as(usize, 3), t.events.items.len);
+}
+
+test "the terminal record must agree with the events read" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var full = try read(gpa, data);
+    defer full.deinit(gpa);
+    try std.testing.expectEqual(Terminal{ .event_chunk_count = 2, .event_count = 4, .input_count = 1, .observation_count = 1, .checkpoint_count = 2 }, full.terminal.?);
+    const term = full.chunks.items[2].offset;
+    const p = layout.chunk_header_len;
+    const Case = struct { rel: usize, value: u32 };
+    const cases = [_]Case{
+        .{ .rel = 16, .value = 0 }, // final tick
+        .{ .rel = 24, .value = 1 }, // event count of the terminal chunk
+        .{ .rel = p + 0, .value = 3 }, // event chunk count
+        .{ .rel = p + 8, .value = 5 }, // total events
+        .{ .rel = p + 16, .value = 0 }, // inputs
+        .{ .rel = p + 24, .value = 2 }, // observations
+        .{ .rel = p + 32, .value = 1 }, // checkpoints
+    };
+    for (cases) |c| {
+        const b = try patched(gpa, data, term, c.rel, c.value);
+        defer gpa.free(b);
+        var t = try read(gpa, b);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(Reason.bad_terminal, t.reason);
+        try std.testing.expectEqual(@as(?usize, term), t.first_bad_offset);
+        try std.testing.expectEqual(@as(?Terminal, null), t.terminal);
+        try std.testing.expectEqual(@as(usize, 2), t.chunks.items.len);
+    }
+}
+
+test "a terminal payload of the wrong length is corrupt" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try out.appendSlice(gpa, &(FileHeader{}).encode());
+    const short: [40]u8 = @splat(0);
+    try chunk.append(gpa, &out, .{ .chunk_type = .terminal, .sequence = 0, .payload_len = 40, .first_tick = 0, .event_count = 0 }, &short);
+    var t = try read(gpa, out.items);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Reason.bad_terminal, t.reason);
 }
