@@ -9,6 +9,7 @@ const std = @import("std");
 pub const splitmix64 = @import("splitmix64.zig");
 pub const crc32c = @import("crc32c.zig");
 pub const format = @import("format.zig");
+pub const jobqueue = @import("jobqueue.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
 
 pub const version = "0.0.0";
@@ -20,4 +21,5 @@ test {
     _ = splitmix64;
     _ = crc32c;
     _ = format;
+    _ = jobqueue;
 }
