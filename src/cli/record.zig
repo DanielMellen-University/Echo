@@ -139,6 +139,16 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     });
     try out.print("bytes: {d}\n", .{encoded.len});
     try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(rec.items()));
+
+    if (opts.transcript_path) |tpath| {
+        const text = try replay.transcript.render(gpa, rec.items());
+        defer gpa.free(text);
+        fs.writeAll(io, tpath, text) catch |e| {
+            try err.print("echo record: cannot write transcript '{s}': {s}\n", .{ tpath, @errorName(e) });
+            return exit.io_error;
+        };
+        try out.print("transcript: {s}\n", .{tpath});
+    }
     return exit.ok;
 }
 
@@ -188,4 +198,30 @@ test "run writes a complete trace and prints summary" {
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "ticks: 12\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "jobs: 8\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "final_checkpoint: ") != null);
+}
+
+test "run writes optional transcript file when requested" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trace_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/demo.echo", .{tmp.sub_path});
+    defer gpa.free(trace_path);
+    const trans_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/demo.transcript", .{tmp.sub_path});
+    defer gpa.free(trans_path);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const code = try run(gpa, io, &.{ "--out", trace_path, "--transcript", trans_path }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, code);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "transcript: ") != null);
+
+    const got = try fs.readAll(gpa, io, trans_path);
+    defer gpa.free(got);
+    try std.testing.expect(got.len > 0);
+    try std.testing.expect(std.mem.startsWith(u8, got, "0 0 input "));
 }
