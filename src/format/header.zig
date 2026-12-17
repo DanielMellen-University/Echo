@@ -122,3 +122,14 @@ test "decode rejects a header length below 36 or past the data" {
     bytes.writeU16(&b, 8, 37);
     try std.testing.expectError(error.BadHeaderLength, FileHeader.decode(&b));
 }
+
+test "decode accepts a higher minor version and skips extra header bytes" {
+    var b: [40]u8 = @splat(0xee);
+    const base = (FileHeader{ .minor = 3, .seed = 42 }).encode();
+    @memcpy(b[0..36], &base);
+    bytes.writeU16(&b, 8, 40);
+    const d = try FileHeader.decode(&b);
+    try std.testing.expectEqual(@as(u16, 3), d.header.minor);
+    try std.testing.expectEqual(@as(u64, 42), d.header.seed);
+    try std.testing.expectEqual(@as(u16, 40), d.len);
+}
