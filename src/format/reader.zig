@@ -27,6 +27,12 @@ pub const Reason = enum {
     trailing_bytes,
     chunk_too_large,
     sequence_mismatch,
+    /// An event length runs past its chunk, or its length fields disagree.
+    event_spill,
+    /// The chunk header's event count differs from the events in its payload.
+    event_count_mismatch,
+    /// The chunk header's first tick differs from its first event's tick.
+    first_tick_mismatch,
 };
 
 /// One verified chunk.
@@ -40,6 +46,15 @@ pub const ChunkInfo = struct {
     crc: u32,
 };
 
+/// An event from a verified chunk.
+pub const TraceEvent = struct {
+    event: event.Event,
+    /// Sequence of the chunk that holds the event.
+    chunk: u32,
+    /// Offset of the event in the file.
+    offset: usize,
+};
+
 pub const Trace = struct {
     status: Status = .complete,
     reason: Reason = .none,
@@ -50,12 +65,15 @@ pub const Trace = struct {
     header_len: usize = 0,
     /// Verified chunks in file order, the terminal chunk included.
     chunks: std.ArrayList(ChunkInfo) = .empty,
+    /// Events of the verified chunks in file order, optional ones included.
+    events: std.ArrayList(TraceEvent) = .empty,
     terminal: ?Terminal = null,
     /// End of the last verified chunk.
     verified_end_offset: usize = 0,
 
     pub fn deinit(self: *Trace, gpa: Allocator) void {
         self.chunks.deinit(gpa);
+        self.events.deinit(gpa);
         self.* = undefined;
     }
 
@@ -110,6 +128,8 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         if (crc != chunk.checksum(header_bytes, payload)) return t.stop(.corrupt, .bad_checksum, off);
         if (h.sequence != t.chunks.items.len) return t.stop(.corrupt, .sequence_mismatch, off);
 
+        if (h.chunk_type == .events) try readEvents(gpa, t, h, off, payload);
+
         try t.chunks.append(gpa, .{
             .sequence = h.sequence,
             .offset = off,
@@ -129,6 +149,26 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         }
         off = next;
     }
+}
+
+/// Decodes the events of one event chunk into t.events. On failure the
+/// chunk's events are dropped again, so only verified chunks contribute.
+fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{ OutOfMemory, Stop }!void {
+    const mark = t.events.items.len;
+    errdefer t.events.shrinkRetainingCapacity(mark);
+    const payload_offset = chunk_offset + layout.chunk_header_len;
+    var it = event.Iterator.init(payload);
+    var seen: u64 = 0;
+    while (true) {
+        const event_offset = payload_offset + it.pos;
+        const next = it.next() catch return t.stop(.corrupt, .event_spill, event_offset);
+        const item = next orelse break;
+        const ev = item.event;
+        if (seen == 0 and ev.tick != h.first_tick) return t.stop(.corrupt, .first_tick_mismatch, chunk_offset);
+        try t.events.append(gpa, .{ .event = ev, .chunk = h.sequence, .offset = event_offset });
+        seen += 1;
+    }
+    if (seen != h.event_count) return t.stop(.corrupt, .event_count_mismatch, chunk_offset);
 }
 
 const writer = @import("writer.zig");
@@ -272,4 +312,59 @@ test "trailing bytes after the terminal record are corrupt" {
     try std.testing.expectEqual(Status.corrupt, t.status);
     try std.testing.expectEqual(Reason.trailing_bytes, t.reason);
     try std.testing.expectEqual(@as(?usize, data.len), t.first_bad_offset);
+}
+
+test "events of verified chunks are decoded in order" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var t = try read(gpa, data);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 4), t.events.items.len);
+    const e2 = t.events.items[2];
+    try std.testing.expectEqual(event.Class.observation, e2.event.class);
+    try std.testing.expectEqual(@as(u32, 1), e2.chunk);
+    try std.testing.expectEqualStrings("start", e2.event.payload);
+    try std.testing.expectEqual(t.chunks.items[1].offset + layout.chunk_header_len, e2.offset);
+}
+
+/// Copies data, applies a change to the chunk at chunk_offset, and fixes its
+/// CRC so the change is not caught as a bad checksum.
+fn patched(gpa: Allocator, data: []const u8, chunk_offset: usize, rel: usize, value: u32) ![]u8 {
+    const b = try gpa.dupe(u8, data);
+    bytes.writeU32(b, chunk_offset + rel, value);
+    const len = bytes.readU32(b, chunk_offset + 12);
+    const end = chunk_offset + layout.chunk_header_len + len;
+    bytes.writeU32(b, end, chunk.checksum(b[chunk_offset..][0..layout.chunk_header_len], b[chunk_offset + layout.chunk_header_len .. end]));
+    return b;
+}
+
+test "event framing errors inside a verified chunk are corrupt" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var full = try read(gpa, data);
+    defer full.deinit(gpa);
+    const c1 = full.chunks.items[1].offset;
+    const Case = struct { rel: usize, value: u32, reason: Reason, offset: usize };
+    const cases = [_]Case{
+        // Event count one too high.
+        .{ .rel = 24, .value = 3, .reason = .event_count_mismatch, .offset = c1 },
+        // First tick does not match the first event.
+        .{ .rel = 16, .value = 0, .reason = .first_tick_mismatch, .offset = c1 },
+        // First event length runs past the chunk.
+        .{ .rel = 32, .value = 4096, .reason = .event_spill, .offset = c1 + 32 },
+    };
+    for (cases) |c| {
+        const b = try patched(gpa, data, c1, c.rel, c.value);
+        defer gpa.free(b);
+        var t = try read(gpa, b);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(Status.corrupt, t.status);
+        try std.testing.expectEqual(c.reason, t.reason);
+        try std.testing.expectEqual(@as(?usize, c.offset), t.first_bad_offset);
+        // Only chunk 0 and its two events survive.
+        try std.testing.expectEqual(@as(usize, 1), t.chunks.items.len);
+        try std.testing.expectEqual(@as(usize, 2), t.events.items.len);
+    }
 }
