@@ -89,6 +89,30 @@ pub fn decode(b: []const u8) DecodeError!Decoded {
     };
 }
 
+/// Walks the events of one chunk payload in order.
+pub const Iterator = struct {
+    payload: []const u8,
+    pos: usize = 0,
+
+    pub const Item = struct {
+        event: Event,
+        /// Offset of the event within the payload.
+        offset: usize,
+    };
+
+    pub fn init(payload: []const u8) Iterator {
+        return .{ .payload = payload };
+    }
+
+    pub fn next(self: *Iterator) DecodeError!?Item {
+        if (self.pos == self.payload.len) return null;
+        const d = try decode(self.payload[self.pos..]);
+        const item = Item{ .event = d.event, .offset = self.pos };
+        self.pos += d.len;
+        return item;
+    }
+};
+
 test "append matches the first seeded fixture event" {
     const gpa = std.testing.allocator;
     var out: std.ArrayList(u8) = .empty;
@@ -140,4 +164,31 @@ test "decode rejects lengths that spill or disagree" {
     bytes.writeU32(b, 0, 28);
     bytes.writeU32(b, 20, 7);
     try std.testing.expectError(error.EventSpill, decode(b));
+}
+
+test "iterator walks every event and reports offsets" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try append(gpa, &out, .{ .class = .input, .tick = 0, .ordinal = 0, .payload = "abcd" });
+    try append(gpa, &out, .{ .class = .observation, .tick = 0, .ordinal = 1 });
+    try append(gpa, &out, .{ .class = .checkpoint, .tick = 1, .ordinal = 0, .payload = "x" });
+    var it = Iterator.init(out.items);
+    const offsets = [_]usize{ 0, 28, 52 };
+    for (offsets) |want| {
+        const item = (try it.next()).?;
+        try std.testing.expectEqual(want, item.offset);
+    }
+    try std.testing.expect((try it.next()) == null);
+}
+
+test "iterator stops with an error on a partial trailing event" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try append(gpa, &out, .{ .class = .input, .tick = 0, .ordinal = 0 });
+    try out.appendSlice(gpa, &.{ 1, 2 });
+    var it = Iterator.init(out.items);
+    _ = try it.next();
+    try std.testing.expectError(error.EventSpill, it.next());
 }
