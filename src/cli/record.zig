@@ -1,7 +1,12 @@
 //! The 'echo record' subcommand: runs the seeded job queue and writes a trace.
 
 const std = @import("std");
+const Io = std.Io;
+const replay = @import("../replay.zig");
 const args_mod = @import("args.zig");
+const exit = @import("exit.zig");
+const fs = @import("fs.zig");
+const output = @import("output.zig");
 
 pub const default_seed: u64 = 6;
 pub const default_ticks: u32 = 12;
@@ -80,6 +85,63 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     } };
 }
 
+pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytype, err: anytype) !u8 {
+    const opts = switch (parseOptions(argv)) {
+        .help => {
+            try out.writeAll(usage);
+            return exit.ok;
+        },
+        .err => |msg| {
+            try err.print("echo record: {s}\n\n{s}", .{ msg, usage });
+            return exit.usage;
+        },
+        .ok => |o| o,
+    };
+
+    var rec = try replay.record(gpa, .{
+        .seed = opts.seed,
+        .ticks = opts.ticks,
+        .jobs = opts.jobs,
+        .reverse_tie_at = opts.reverse_tie_at,
+    });
+    defer rec.deinit();
+
+    const encoded = try replay.encode(gpa, rec, opts.seed);
+    defer gpa.free(encoded);
+
+    fs.writeAll(io, opts.out_path, encoded) catch |e| {
+        try err.print("echo record: cannot write '{s}': {s}\n", .{ opts.out_path, @errorName(e) });
+        return exit.io_error;
+    };
+
+    var inputs: usize = 0;
+    var observations: usize = 0;
+    var checkpoints: usize = 0;
+    for (rec.items()) |r| {
+        switch (r.class) {
+            .input => inputs += 1,
+            .observation => observations += 1,
+            .checkpoint => checkpoints += 1,
+            _ => {},
+        }
+    }
+
+    try out.print("recorded {s}\n", .{opts.out_path});
+    try out.print("seed: {d}\n", .{opts.seed});
+    try out.print("ticks: {d}\n", .{opts.ticks});
+    try out.print("jobs: {d}\n", .{opts.jobs});
+    if (opts.reverse_tie_at) |t| try out.print("reverse_tie_at: {d}\n", .{t});
+    try out.print("events: {d} (inputs: {d}, observations: {d}, checkpoints: {d})\n", .{
+        rec.items().len,
+        inputs,
+        observations,
+        checkpoints,
+    });
+    try out.print("bytes: {d}\n", .{encoded.len});
+    try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(rec.items()));
+    return exit.ok;
+}
+
 test "parseOptions applies demo defaults and parses all flags" {
     const o1 = parseOptions(&.{ "--out", "demo.echo" });
     try std.testing.expectEqualStrings("demo.echo", o1.ok.out_path);
@@ -103,4 +165,27 @@ test "parseOptions rejects missing out, zero ticks, and unknown flags" {
     try std.testing.expect(parseOptions(&.{ "--out", "a.echo", "--ticks", "0" }) == .err);
     try std.testing.expect(parseOptions(&.{ "--out", "a.echo", "--bogus" }) == .err);
     try std.testing.expect(parseOptions(&.{"--help"}) == .help);
+}
+
+test "run writes a complete trace and prints summary" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/demo.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const code = try run(gpa, io, &.{ "--out", path }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, code);
+    try std.testing.expectEqual(@as(usize, 0), err_buf.written().len);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "seed: 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "ticks: 12\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "jobs: 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "final_checkpoint: ") != null);
 }
