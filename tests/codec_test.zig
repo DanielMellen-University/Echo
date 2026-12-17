@@ -146,3 +146,28 @@ test "chunk tables, terminal records, and header fields match the JSON" {
         }
     }
 }
+
+test "decoded events match the JSON event lists" {
+    const gpa = std.testing.allocator;
+    for (byte_fixtures) |name| {
+        var fx = try Fixture.load(gpa, name);
+        defer fx.deinit(gpa);
+        const events = fx.get("events") orelse continue;
+        var t = try format.read(gpa, fx.data);
+        defer t.deinit(gpa);
+
+        try expectInt(name, "event count", events.array.items.len, t.events.items.len);
+        for (events.array.items, t.events.items) |want, got| {
+            try expectInt(name, "event chunk", intField(want, "chunk"), got.chunk);
+            try expectInt(name, "event class", intField(want, "cls"), @backingInt(got.event.class));
+            try expectInt(name, "event flags", intField(want, "flags"), got.event.flags);
+            try expectInt(name, "event tick", intField(want, "tick"), got.event.tick);
+            try expectInt(name, "event ordinal", intField(want, "ordinal"), got.event.ordinal);
+            const hex = want.object.get("payload").?.string;
+            const buf = try gpa.alloc(u8, hex.len / 2);
+            defer gpa.free(buf);
+            const payload = try std.fmt.hexToBytes(buf, hex);
+            try std.testing.expectEqualSlices(u8, payload, got.event.payload);
+        }
+    }
+}
