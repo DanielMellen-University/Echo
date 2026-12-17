@@ -209,3 +209,34 @@ test "replay and compare reproduce the tick-6 divergence with exact digests" {
     try std.testing.expectEqual(@as(u8, 0), cmp_same.code);
     try std.testing.expect(std.mem.indexOf(u8, cmp_same.stdout, "result: match\n") != null);
 }
+
+test "compare supports --transcript mode and rejects incomplete, corrupt, and schema mismatches" {
+    const gpa = std.testing.allocator;
+
+    var tr_ok = try runEcho(gpa, &.{ "compare", "--transcript", "fixtures/replay/clean.transcript", "fixtures/replay/clean.transcript" });
+    defer tr_ok.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), tr_ok.code);
+
+    var tr_div = try runEcho(gpa, &.{ "compare", "--transcript", "fixtures/replay/clean.transcript", "fixtures/replay/diverged.transcript" });
+    defer tr_div.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 1), tr_div.code);
+    try std.testing.expect(std.mem.indexOf(u8, tr_div.stdout, "first_mismatch_tick: 6\n") != null);
+
+    var schema_err = try runEcho(gpa, &.{ "compare", "fixtures/seeded-jobqueue.echo", "fixtures/other-producer.echo" });
+    defer schema_err.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), schema_err.code);
+    try std.testing.expect(std.mem.indexOf(u8, schema_err.stderr, "schema mismatch") != null);
+
+    var rep_schema = try runEcho(gpa, &.{ "replay", "fixtures/other-producer.echo" });
+    defer rep_schema.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), rep_schema.code);
+    try std.testing.expect(std.mem.indexOf(u8, rep_schema.stderr, "unsupported schema") != null);
+
+    var rep_inc = try runEcho(gpa, &.{ "replay", "fixtures/missing-terminal.echo" });
+    defer rep_inc.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 3), rep_inc.code);
+
+    var rep_corrupt = try runEcho(gpa, &.{ "replay", "fixtures/bad-checksum.echo" });
+    defer rep_corrupt.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), rep_corrupt.code);
+}
