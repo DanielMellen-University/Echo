@@ -95,3 +95,33 @@ test "record writes the demo seed trace and inspect classifies it complete" {
     try std.testing.expect(std.mem.indexOf(u8, insp.stdout, "seed=6\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, insp.stdout, "index (") != null);
 }
+
+test "inspect returns exact exit codes on complete, incomplete, and corrupt fixtures" {
+    const gpa = std.testing.allocator;
+
+    var ok = try runEcho(gpa, &.{ "inspect", "fixtures/seeded-jobqueue.echo" });
+    defer ok.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), ok.code);
+    try std.testing.expect(std.mem.indexOf(u8, ok.stdout, "status: complete\n") != null);
+
+    var inc = try runEcho(gpa, &.{ "inspect", "fixtures/truncated-payload.echo" });
+    defer inc.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 3), inc.code);
+    try std.testing.expect(std.mem.indexOf(u8, inc.stdout, "status: incomplete\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, inc.stdout, "reason: unverified_tail\n") != null);
+
+    var missing_term = try runEcho(gpa, &.{ "inspect", "fixtures/missing-terminal.echo" });
+    defer missing_term.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 3), missing_term.code);
+    try std.testing.expect(std.mem.indexOf(u8, missing_term.stdout, "reason: missing_terminal\n") != null);
+
+    var bad_crc = try runEcho(gpa, &.{ "inspect", "fixtures/bad-checksum.echo" });
+    defer bad_crc.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), bad_crc.code);
+    try std.testing.expect(std.mem.indexOf(u8, bad_crc.stdout, "status: corrupt\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_crc.stdout, "reason: bad_checksum\n") != null);
+
+    var missing = try runEcho(gpa, &.{ "inspect", "fixtures/does-not-exist.echo" });
+    defer missing.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 5), missing.code);
+}
