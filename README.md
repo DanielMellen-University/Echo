@@ -4,7 +4,7 @@ Echo is a standalone trace recorder, inspector, and deterministic replay tool wr
 
 The first demo is a seeded job queue. It records one run, replays it to the same state checkpoints, then changes one scheduling decision and shows the first tick where the two runs differ.
 
-The trace format codec is in place: a writer, a reader that sorts every trace into complete, incomplete, or corrupt, and a chunk index rebuilt from the verified chunks. Every byte fixture decodes or fails exactly as its JSON file says, and re-encoding the valid ones gives the same bytes. Replay and the CLI commands are listed in [BACKLOG.md](BACKLOG.md).
+The trace format codec is in place: a writer, a reader that sorts every trace into complete, incomplete, or corrupt, and a chunk index rebuilt from the verified chunks. Every byte fixture decodes or fails exactly as its JSON file says, and re-encoding the valid ones gives the same bytes. Replay runs a trace back through the job queue adapter on a virtual clock, checkpoints every tick with a SHA-256 digest of the canonical state, writes the transcript, and reports the first tick where two runs differ. The clean fixture replays byte for byte, and the controlled divergence is reported at tick 6 with both checkpoint digests. The CLI commands are listed in [BACKLOG.md](BACKLOG.md).
 
 - [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, and the job queue demo.
 - [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
