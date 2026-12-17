@@ -58,6 +58,37 @@ pub fn append(gpa: std.mem.Allocator, out: *std.ArrayList(u8), ev: Event) error{
     out.appendSliceAssumeCapacity(ev.payload);
 }
 
+pub const DecodeError = error{
+    /// The event length runs past its chunk, or its length fields disagree.
+    EventSpill,
+};
+
+pub const Decoded = struct {
+    event: Event,
+    /// Bytes consumed, length field included.
+    len: usize,
+};
+
+/// Decodes the event at the start of b, which is the rest of a chunk payload.
+/// The payload slice borrows from b.
+pub fn decode(b: []const u8) DecodeError!Decoded {
+    if (b.len < 4) return error.EventSpill;
+    const body_len = bytes.readU32(b, 0);
+    if (body_len < layout.event_body_fixed or !bytes.fits(b.len, 4, body_len)) return error.EventSpill;
+    const payload_len = bytes.readU32(b, 20);
+    if (payload_len != body_len - layout.event_body_fixed) return error.EventSpill;
+    return .{
+        .len = 4 + @as(usize, body_len),
+        .event = .{
+            .class = @fromBackingInt(@intCast(b[4])),
+            .flags = b[5],
+            .tick = bytes.readU64(b, 8),
+            .ordinal = bytes.readU32(b, 16),
+            .payload = b[layout.event_header_len..][0..payload_len],
+        },
+    };
+}
+
 test "append matches the first seeded fixture event" {
     const gpa = std.testing.allocator;
     var out: std.ArrayList(u8) = .empty;
@@ -75,4 +106,38 @@ test "unknown classes are not known" {
     try std.testing.expect(Class.checkpoint.isKnown());
     try std.testing.expect(!@as(Class, @fromBackingInt(@intCast(0x42))).isKnown());
     try std.testing.expect(!@as(Class, @fromBackingInt(@intCast(0))).isKnown());
+}
+
+test "decode round trips append" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const ev = Event{ .class = @fromBackingInt(@intCast(0x42)), .flags = flag_optional, .tick = 99, .ordinal = 3, .payload = "a\x00b" };
+    try append(gpa, &out, ev);
+    const d = try decode(out.items);
+    try std.testing.expectEqual(out.items.len, d.len);
+    try std.testing.expectEqual(ev.class, d.event.class);
+    try std.testing.expect(d.event.isOptional());
+    try std.testing.expectEqual(ev.tick, d.event.tick);
+    try std.testing.expectEqual(ev.ordinal, d.event.ordinal);
+    try std.testing.expectEqualSlices(u8, ev.payload, d.event.payload);
+}
+
+test "decode rejects lengths that spill or disagree" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try append(gpa, &out, .{ .class = .observation, .tick = 1, .ordinal = 0, .payload = "12345678" });
+    try std.testing.expectError(error.EventSpill, decode(out.items[0..3]));
+    try std.testing.expectError(error.EventSpill, decode(out.items[0 .. out.items.len - 1]));
+
+    const b = try gpa.dupe(u8, out.items);
+    defer gpa.free(b);
+    bytes.writeU32(b, 0, 19);
+    try std.testing.expectError(error.EventSpill, decode(b));
+    bytes.writeU32(b, 0, std.math.maxInt(u32));
+    try std.testing.expectError(error.EventSpill, decode(b));
+    bytes.writeU32(b, 0, 28);
+    bytes.writeU32(b, 20, 7);
+    try std.testing.expectError(error.EventSpill, decode(b));
 }
