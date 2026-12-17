@@ -205,3 +205,37 @@ test "encoding the decoded events of the valid fixtures reproduces their bytes" 
     }
     try std.testing.expectEqual(@as(usize, 4), checked);
 }
+
+test "rebuilt chunk indexes match the index fixtures and repeat exactly" {
+    const gpa = std.testing.allocator;
+    const index_fixtures = [_][]const u8{
+        "fixtures/index/seeded-jobqueue.index.json",
+        "fixtures/index/truncated-payload.index.json",
+    };
+    for (index_fixtures) |path| {
+        const text = try readFile(gpa, path);
+        defer gpa.free(text);
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+        defer parsed.deinit();
+        const source = try std.fmt.allocPrint(gpa, "fixtures/{s}", .{parsed.value.object.get("source").?.string});
+        defer gpa.free(source);
+        const data = try readFile(gpa, source);
+        defer gpa.free(data);
+
+        const first = try format.rebuildIndex(gpa, data);
+        defer gpa.free(first);
+        const second = try format.rebuildIndex(gpa, data);
+        defer gpa.free(second);
+        try std.testing.expectEqualSlices(format.index.Entry, first, second);
+
+        const want = parsed.value.object.get("index").?.array.items;
+        try expectInt(path, "index length", want.len, first.len);
+        for (want, first) |w, got| {
+            try expectInt(path, "seq", intField(w, "seq"), got.sequence);
+            try expectInt(path, "offset", intField(w, "offset"), got.offset);
+            try expectInt(path, "first_tick", intField(w, "first_tick"), got.first_tick);
+            try expectInt(path, "event_count", intField(w, "event_count"), got.event_count);
+            try expectInt(path, "type", intField(w, "type"), @backingInt(got.chunk_type));
+        }
+    }
+}
