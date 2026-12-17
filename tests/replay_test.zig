@@ -110,3 +110,39 @@ test "tick 6 canonical state matches state-tick6.bin" {
     defer gpa.free(got);
     try std.testing.expectEqualSlices(u8, want, got);
 }
+
+fn loadTrace(gpa: std.mem.Allocator, path: []const u8) !struct { data: []u8, trace: echo.format.Trace } {
+    const data = try readFile(gpa, path);
+    errdefer gpa.free(data);
+    return .{ .data = data, .trace = try echo.format.read(gpa, data) };
+}
+
+test "the seeded trace replays to the clean transcript twice, byte for byte" {
+    const gpa = std.testing.allocator;
+    var l = try loadTrace(gpa, "fixtures/seeded-jobqueue.echo");
+    defer gpa.free(l.data);
+    defer l.trace.deinit(gpa);
+
+    var first = try replay.replay(gpa, &l.trace, .{});
+    defer first.deinit();
+    var second = try replay.replay(gpa, &l.trace, .{});
+    defer second.deinit();
+    try expectTranscript(gpa, "fixtures/replay/clean.transcript", first);
+    try expectTranscript(gpa, "fixtures/replay/clean.transcript", second);
+    try std.testing.expect(replay.firstMismatch(first.items(), second.items()) == null);
+
+    var v = try replay.verify(gpa, &l.trace, .{});
+    defer v.deinit();
+    try std.testing.expect(v.mismatch() == null);
+}
+
+test "optional records do not change the replay" {
+    const gpa = std.testing.allocator;
+    var l = try loadTrace(gpa, "fixtures/unknown-optional.echo");
+    defer gpa.free(l.data);
+    defer l.trace.deinit(gpa);
+    var v = try replay.verify(gpa, &l.trace, .{});
+    defer v.deinit();
+    try std.testing.expect(v.mismatch() == null);
+    try expectTranscript(gpa, "fixtures/replay/clean.transcript", v.recorded);
+}
