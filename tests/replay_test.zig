@@ -35,3 +35,78 @@ test "a fresh recording with the tie reversed matches the diverged transcript" {
     defer rec.deinit();
     try expectTranscript(gpa, "fixtures/replay/diverged.transcript", rec);
 }
+
+/// The seeded run, stepped one tick at a time so tests can read its state.
+const Stepper = struct {
+    jobs: []jobqueue.Job,
+    sim: jobqueue.Sim,
+    sink: replay.Recording,
+    arrivals: std.ArrayList(jobqueue.Arrival) = .empty,
+
+    fn init(gpa: std.mem.Allocator) !Stepper {
+        const s = try jobqueue.setup(gpa, seed, ticks, jobs);
+        return .{ .jobs = s.jobs, .sim = jobqueue.Sim.init(seed, s.rng_state, null), .sink = replay.Recording.init(gpa) };
+    }
+
+    fn deinit(self: *Stepper, gpa: std.mem.Allocator) void {
+        gpa.free(self.jobs);
+        self.sim.deinit(gpa);
+        self.sink.deinit();
+        self.arrivals.deinit(gpa);
+    }
+
+    fn step(self: *Stepper, gpa: std.mem.Allocator) !void {
+        const tick = self.sim.state.clock;
+        self.arrivals.clearRetainingCapacity();
+        for (self.jobs) |job| {
+            if (job.arrival == tick) try self.arrivals.append(gpa, job.arrivalInput());
+        }
+        try self.sim.step(gpa, self.arrivals.items, &self.sink);
+    }
+};
+
+fn hexAlloc(gpa: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    const digits = "0123456789abcdef";
+    const out = try gpa.alloc(u8, bytes.len * 2);
+    for (bytes, 0..) |b, i| {
+        out[i * 2] = digits[b >> 4];
+        out[i * 2 + 1] = digits[b & 0xf];
+    }
+    return out;
+}
+
+test "canonical state after every tick matches states.json" {
+    const gpa = std.testing.allocator;
+    const text = try readFile(gpa, "fixtures/canonical/states.json");
+    defer gpa.free(text);
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
+    defer parsed.deinit();
+    const checkpoints = parsed.value.object.get("checkpoints").?.array.items;
+    try std.testing.expectEqual(@as(usize, ticks), checkpoints.len);
+
+    var st = try Stepper.init(gpa);
+    defer st.deinit(gpa);
+    for (checkpoints, 0..) |cp, tick| {
+        try std.testing.expectEqual(@as(i64, @intCast(tick)), cp.object.get("tick").?.integer);
+        try st.step(gpa);
+        const bytes = try st.sim.state.canonical(gpa);
+        defer gpa.free(bytes);
+        const hex = try hexAlloc(gpa, bytes);
+        defer gpa.free(hex);
+        try std.testing.expectEqualStrings(cp.object.get("canonical").?.string, hex);
+        const digest = st.sim.state.digest();
+        try std.testing.expectEqualStrings(cp.object.get("sha256").?.string, &std.fmt.bytesToHex(digest, .lower));
+    }
+}
+
+test "tick 6 canonical state matches state-tick6.bin" {
+    const gpa = std.testing.allocator;
+    const want = try readFile(gpa, "fixtures/canonical/state-tick6.bin");
+    defer gpa.free(want);
+    var st = try Stepper.init(gpa);
+    defer st.deinit(gpa);
+    while (st.sim.state.clock <= 6) try st.step(gpa);
+    const got = try st.sim.state.canonical(gpa);
+    defer gpa.free(got);
+    try std.testing.expectEqualSlices(u8, want, got);
+}
