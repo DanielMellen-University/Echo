@@ -1,33 +1,24 @@
 # Echo
 
-Echo is a standalone trace recorder, inspector, and deterministic replay tool written in Zig. It records what a simulation did as a trace file, replays that trace on a virtual clock, and reports the first tick where a second run diverges from the recorded one.
+Echo is a standalone trace recorder, inspector, and deterministic replay tool written in Zig. It records what a simulation did as a binary trace file, replays that trace on a virtual clock, and reports the first tick where a second run diverges from the recorded one.
 
-The first demo is a seeded job queue. It records one run, replays it to the same state checkpoints, then changes one scheduling decision and shows the first tick where the two runs differ.
+The built-in demo is a seeded job queue. You record one run, replay it to confirm identical per-tick state checkpoints, then flip one tie-breaking decision at tick 6 and watch Echo pin the earliest mismatch even though the two runs converge again by the final tick.
 
-The trace format codec is in place: a writer, a reader that sorts every trace into complete, incomplete, or corrupt, and a chunk index rebuilt from the verified chunks. Every byte fixture decodes or fails exactly as its JSON file says, and re-encoding the valid ones gives the same bytes. Replay runs a trace back through the job queue adapter on a virtual clock, checkpoints every tick with a SHA-256 digest of the canonical state, writes the transcript, and reports the first tick where two runs differ. The clean fixture replays byte for byte, and the controlled divergence is reported at tick 6 with both checkpoint digests. The CLI commands are listed in [BACKLOG.md](BACKLOG.md).
-
-- [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, and the job queue demo.
+- [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
 - [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
-- [BACKLOG.md](BACKLOG.md) is the ranked list of v1 work.
+- [BACKLOG.md](BACKLOG.md) tracks the v1 milestones.
 
 ## What v1 includes
 
 - A Zig library and a CLI with `record`, `inspect`, `replay`, and `compare` commands.
 - A binary trace format that does not depend on Zig: fixed-width little-endian fields, explicit lengths, a CRC-32C after every chunk, and a terminal record that marks a clean close.
-- Replay on a virtual clock through a small adapter. V1 ships one adapter, the seeded job queue, which uses SplitMix64 for randomness and integer time only.
-- Comparison of two traces that reports the earliest tick where event order, observation bytes, or checkpoint digests differ.
-
-## Out of v1
-
-- Compression and a whole-file digest.
-- Floating-point simulation or a canonical float encoding.
-- A Relic runner, bytecode format, or sandbox.
-- Replaying arbitrary programs, OS calls, or thread schedules.
-- Live telemetry, network transport, hosted storage, and a viewer.
+- A reader that classifies every trace as complete, incomplete, or corrupt without skipping ahead, plus chunk index rebuild over the verified prefix.
+- Replay on a virtual clock through the seeded job queue adapter, using SplitMix64 for randomness and integer time only.
+- Comparison of two traces or transcripts that reports the earliest tick where event order, observation bytes, or SHA-256 checkpoint digests differ.
 
 ## Build and test
 
-You need Zig 0.17.1. CI uses the same version on Linux and Windows.
+You need Zig 0.17.1. CI runs the same version on Linux and Windows.
 
 ```sh
 git clone https://github.com/DanielMellen-University/Echo.git
@@ -37,16 +28,67 @@ zig build test
 ./zig-out/bin/echo version
 ```
 
-The fixtures in `fixtures/` were written by `tools/gen_fixtures.py`, an independent Python reference encoder. To regenerate them and check that nothing changed:
+## First-run demo
+
+Record the default demo seed (seed 6, 12 ticks, 8 jobs), inspect the trace and its rebuilt chunk index, and replay it:
+
+```sh
+./zig-out/bin/echo record --out clean.echo --transcript clean.transcript
+./zig-out/bin/echo inspect clean.echo --index
+./zig-out/bin/echo replay clean.echo --transcript replayed.transcript
+cmp fixtures/replay/clean.transcript replayed.transcript
+```
+
+Reproduce the controlled tick-6 divergence where the scheduler picks the second of two equal-priority jobs at tick 6:
+
+```sh
+./zig-out/bin/echo record --out diverged.echo --reverse-tie-at 6
+./zig-out/bin/echo compare clean.echo diverged.echo
+```
+
+Both `replay clean.echo --reverse-tie-at 6` and `compare clean.echo diverged.echo` exit with code `1` and report:
+
+```text
+result: mismatch
+first_mismatch_tick: 6
+expected_checkpoint: c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a
+actual_checkpoint: bcde4a024d1577e722e9c0b89b456a5ca6276fc5a30bc13ca5ae74db7d37c323
+```
+
+You can also inspect the checked-in incomplete and corrupt fixtures to see the reader's classification and exit codes (`3` for incomplete, `4` for corrupt):
+
+```sh
+./zig-out/bin/echo inspect fixtures/truncated-payload.echo
+./zig-out/bin/echo inspect fixtures/bad-checksum.echo
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success or runs match |
+| 1 | Divergence or mismatch detected |
+| 2 | Usage or argument error |
+| 3 | Incomplete trace |
+| 4 | Corrupt trace, schema mismatch, or invalid transcript |
+| 5 | I/O error |
+
+## Shared fixtures
+
+The fixtures in `fixtures/` were written by `tools/gen_fixtures.py`, an independent Python reference encoder. To regenerate them and verify nothing changed:
 
 ```sh
 python3 tools/gen_fixtures.py
 git diff --exit-code fixtures
 ```
 
-## Release check
+## Out of v1
 
-V1 is done when Linux and Windows, on the same pinned Zig version, produce the same event order, observation bytes, per-tick checkpoint digests, and terminal result for the checked-in fixtures, and both report the same first mismatch at tick 6 on the controlled divergence fixture.
+- Compression and a whole-file digest.
+- Floating-point simulation or a canonical float encoding.
+- A Relic runner, bytecode format, or sandbox.
+- Replaying arbitrary programs, OS calls, or thread schedules.
+- Live telemetry, network transport, hosted storage, and a viewer.
 
 ## License
 
