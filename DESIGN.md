@@ -222,6 +222,26 @@ The replay in `src/replay/` settles the cases the rules above leave open:
 - Verification compares the recorded events, optional ones left out, against the replay, with the recording as the expected side. The first mismatch is the lowest tick whose records differ in count, ordinal, class, or payload, or that only one run has. It reports both runs' records at that tick and the last checkpoint digest of each, if there is one.
 - Transcript lines end in a line feed. The parser also accepts a carriage return before it, so a CRLF checkout still compares equal.
 
+## CLI
+
+The CLI in `src/cli/` exposes four trace commands plus `version` and `help`:
+
+- `echo record --out <path> [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--reverse-tie-at <tick>] [--transcript <path>]` runs the seeded job queue (default seed 6, 12 ticks, 8 jobs) and writes a complete trace file.
+- `echo inspect <trace.echo> [--index]` classifies the trace as `complete`, `incomplete`, or `corrupt`, prints its header, chunk, and event counts, and with `--index` prints the rebuilt chunk index over verified chunks.
+- `echo replay <trace.echo> [--reverse-tie-at <tick>] [--transcript <path|->]` replays a complete schema 1.1 trace on the virtual clock, verifies it against the recorded trace, and reports either a match or the earliest mismatching tick with both checkpoint digests and tick records. Passing `--transcript -` writes the canonical transcript directly to stdout.
+- `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success or runs match |
+| 1 | Divergence or mismatch detected |
+| 2 | Usage or argument error |
+| 3 | Incomplete trace |
+| 4 | Corrupt trace, schema mismatch, or invalid transcript |
+| 5 | I/O error |
+
 ## Release check
 
 Linux and Windows, on the same pinned Zig version, must produce byte identical transcripts for the checked-in trace and for a fresh recording of the fixture seed, and must report the same first mismatch at tick 6 with the same expected and actual details.
