@@ -196,3 +196,46 @@ test "replay refuses other schemas and unfinished traces" {
     defer cut.deinit(gpa);
     try std.testing.expectError(error.TraceNotComplete, replay(gpa, &cut, .{}));
 }
+
+pub const Verdict = struct {
+    /// The trace as recorded, optional events left out.
+    recorded: Recording,
+    /// The same run replayed on the virtual clock.
+    replayed: Recording,
+
+    pub fn deinit(self: *Verdict) void {
+        self.recorded.deinit();
+        self.replayed.deinit();
+        self.* = undefined;
+    }
+
+    /// First tick where the replay differs from the recording, with the
+    /// recorded side as expected. Null means the trace replays exactly.
+    pub fn mismatch(self: *const Verdict) ?@import("compare.zig").Mismatch {
+        return @import("compare.zig").firstMismatch(self.recorded.items(), self.replayed.items());
+    }
+};
+
+/// Replays a trace and keeps both runs for comparison.
+pub fn verify(gpa: std.mem.Allocator, trace: *const format.Trace, options: ReplayOptions) !Verdict {
+    var recorded = try fromTrace(gpa, trace);
+    errdefer recorded.deinit();
+    const replayed = try replay(gpa, trace, options);
+    return .{ .recorded = recorded, .replayed = replayed };
+}
+
+test "a diverged recording fails verification at the reversed tie" {
+    const gpa = std.testing.allocator;
+    var rec = try record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8, .reverse_tie_at = 6 });
+    defer rec.deinit();
+    const data = try encode(gpa, rec, 6);
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    var v = try verify(gpa, &t, .{});
+    defer v.deinit();
+    try std.testing.expectEqual(@as(u64, 6), v.mismatch().?.tick);
+    var same = try verify(gpa, &t, .{ .reverse_tie_at = 6 });
+    defer same.deinit();
+    try std.testing.expect(same.mismatch() == null);
+}

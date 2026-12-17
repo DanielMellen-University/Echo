@@ -16,7 +16,9 @@ pub const Mismatch = compare.Mismatch;
 pub const firstMismatch = compare.firstMismatch;
 pub const record = run.record;
 pub const replay = run.replay;
+pub const verify = run.verify;
 pub const encode = run.encode;
+pub const Verdict = run.Verdict;
 
 test {
     std.testing.refAllDecls(@This());
