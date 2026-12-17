@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Zig 0.17.1 on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Check formatting
+        run: zig fmt --check build.zig src tests
+      - name: Build
+        run: zig build
+      - name: Test
+        run: zig build test --summary all
+      - name: Run the CLI
+        shell: bash
+        run: |
+          ./zig-out/bin/echo version
+          ./zig-out/bin/echo help
