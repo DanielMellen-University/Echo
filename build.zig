@@ -62,4 +62,17 @@ pub fn build(b: *std.Build) void {
     const run_codec_tests = b.addRunArtifact(codec_tests);
     run_codec_tests.setCwd(b.path("."));
     test_step.dependOn(&run_codec_tests.step);
+
+    const replay_mod = b.createModule(.{
+        .root_source_file = b.path("tests/replay_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "echo", .module = mod },
+        },
+    });
+    const replay_tests = b.addTest(.{ .root_module = replay_mod });
+    const run_replay_tests = b.addRunArtifact(replay_tests);
+    run_replay_tests.setCwd(b.path("."));
+    test_step.dependOn(&run_replay_tests.step);
 }
