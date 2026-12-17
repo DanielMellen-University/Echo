@@ -11,6 +11,7 @@ pub const event = @import("format/event.zig");
 pub const terminal = @import("format/terminal.zig");
 pub const writer = @import("format/writer.zig");
 pub const reader = @import("format/reader.zig");
+pub const index = @import("format/index.zig");
 
 test {
     std.testing.refAllDecls(@This());
