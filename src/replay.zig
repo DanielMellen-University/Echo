@@ -6,10 +6,12 @@ const std = @import("std");
 pub const recording = @import("replay/recording.zig");
 pub const clock = @import("replay/clock.zig");
 pub const transcript = @import("replay/transcript.zig");
+pub const compare = @import("replay/compare.zig");
 
 pub const Record = recording.Record;
 pub const Recording = recording.Recording;
 pub const VirtualClock = clock.VirtualClock;
+pub const Mismatch = compare.Mismatch;
 
 test {
     std.testing.refAllDecls(@This());
