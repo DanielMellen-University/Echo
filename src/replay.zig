@@ -4,9 +4,11 @@
 const std = @import("std");
 
 pub const recording = @import("replay/recording.zig");
+pub const clock = @import("replay/clock.zig");
 
 pub const Record = recording.Record;
 pub const Recording = recording.Recording;
+pub const VirtualClock = clock.VirtualClock;
 
 test {
     std.testing.refAllDecls(@This());
