@@ -163,3 +163,36 @@ pub fn replay(gpa: std.mem.Allocator, trace: *const format.Trace, options: Repla
     }
     return out;
 }
+
+test "replay reproduces a fresh recording" {
+    const gpa = std.testing.allocator;
+    var rec = try record(gpa, .{ .seed = 41, .ticks = 20, .jobs = 9 });
+    defer rec.deinit();
+    const data = try encode(gpa, rec, 41);
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    var again = try replay(gpa, &t, .{});
+    defer again.deinit();
+    try std.testing.expectEqual(rec.items().len, again.items().len);
+    for (rec.items(), again.items()) |a, b| try std.testing.expect(a.eql(b));
+}
+
+test "replay refuses other schemas and unfinished traces" {
+    const gpa = std.testing.allocator;
+    var w = try format.Writer.init(gpa, .{ .header = .{ .schema_id = 0 } });
+    defer w.deinit();
+    const data = try w.finish();
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    try std.testing.expectError(error.SchemaMismatch, replay(gpa, &t, .{}));
+
+    var rec = try record(gpa, .{ .seed = 1, .ticks = 4, .jobs = 2 });
+    defer rec.deinit();
+    const full = try encode(gpa, rec, 1);
+    defer gpa.free(full);
+    var cut = try format.read(gpa, full[0 .. full.len - 1]);
+    defer cut.deinit(gpa);
+    try std.testing.expectError(error.TraceNotComplete, replay(gpa, &cut, .{}));
+}
