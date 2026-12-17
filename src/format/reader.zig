@@ -561,3 +561,45 @@ test "unknown chunk types and sequence gaps are corrupt" {
         try std.testing.expectEqual(@as(usize, 2), t.events.items.len);
     }
 }
+
+test "no proper prefix of a trace reads as complete" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var prev_chunks: usize = 0;
+    for (0..data.len) |cut| {
+        var t = try read(gpa, data[0..cut]);
+        defer t.deinit(gpa);
+        try std.testing.expect(t.status != .complete);
+        if (cut < layout.file_header_len) {
+            try std.testing.expectEqual(Reason.short_file_header, t.reason);
+        } else {
+            try std.testing.expectEqual(Status.incomplete, t.status);
+        }
+        // The verified prefix only grows as more bytes arrive.
+        try std.testing.expect(t.chunks.items.len >= prev_chunks);
+        prev_chunks = t.chunks.items.len;
+    }
+}
+
+test "every single bit flip is caught or lands in an ignored field" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    const b = try gpa.dupe(u8, data);
+    defer gpa.free(b);
+    for (0..b.len) |i| {
+        for (0..8) |bit| {
+            const mask = @as(u8, 1) << @intCast(bit);
+            b[i] ^= mask;
+            defer b[i] ^= mask;
+            var t = try read(gpa, b);
+            defer t.deinit(gpa);
+            if (t.status != .complete) continue;
+            // Only file header fields that carry no checked meaning may change
+            // without the reader noticing.
+            try std.testing.expect(i < layout.file_header_len);
+            try std.testing.expect(i >= 6 and i != 8 and i != 9);
+        }
+    }
+}
