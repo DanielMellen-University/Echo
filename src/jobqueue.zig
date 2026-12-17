@@ -62,3 +62,27 @@ test "arrival decode rejects bad payloads" {
     p[0] = 2;
     try std.testing.expectError(error.BadInput, Arrival.decode(&p));
 }
+
+pub const ObservationKind = enum(u8) { start = 1, finish = 2 };
+
+/// The worker starts or finishes a job.
+pub const Observation = struct {
+    kind: ObservationKind,
+    priority: u8,
+    job_id: u32,
+
+    pub fn encode(self: Observation) [observation_payload_len]u8 {
+        var b: [observation_payload_len]u8 = @splat(0);
+        b[0] = @backingInt(self.kind);
+        b[1] = self.priority;
+        std.mem.writeInt(u32, b[4..8], self.job_id, .little);
+        return b;
+    }
+};
+
+test "observation payloads match the seeded transcript" {
+    const start = Observation{ .kind = .start, .priority = 2, .job_id = 0 };
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 0, 0, 0, 0, 0, 0 }, &start.encode());
+    const finish = Observation{ .kind = .finish, .priority = 1, .job_id = 7 };
+    try std.testing.expectEqualSlices(u8, &.{ 2, 1, 0, 0, 7, 0, 0, 0 }, &finish.encode());
+}
