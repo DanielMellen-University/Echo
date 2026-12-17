@@ -75,3 +75,33 @@ test "an encoded recording reads back complete" {
     try std.testing.expectEqual(rec.items().len, t.events.items.len);
     try std.testing.expectEqual(@as(u64, 6), t.header.?.seed);
 }
+
+/// The records of a trace as a transcript sees them: optional events are
+/// left out.
+pub fn fromTrace(gpa: std.mem.Allocator, trace: *const format.Trace) !Recording {
+    var out = Recording.init(gpa);
+    errdefer out.deinit();
+    for (trace.events.items) |te| {
+        const ev = te.event;
+        if (ev.isOptional()) continue;
+        try out.addRecord(.{ .tick = ev.tick, .ordinal = ev.ordinal, .class = ev.class, .payload = ev.payload });
+    }
+    return out;
+}
+
+test "fromTrace skips optional events" {
+    const gpa = std.testing.allocator;
+    var w = try format.Writer.init(gpa, .{});
+    defer w.deinit();
+    try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "a" });
+    try w.append(.{ .class = @fromBackingInt(@intCast(0x40)), .flags = format.event.flag_optional, .tick = 0, .ordinal = 1 });
+    try w.append(.{ .class = .checkpoint, .tick = 1, .ordinal = 0, .payload = "b" });
+    const data = try w.finish();
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    var rec = try fromTrace(gpa, &t);
+    defer rec.deinit();
+    try std.testing.expectEqual(@as(usize, 2), rec.items().len);
+    try std.testing.expectEqual(format.Class.checkpoint, rec.items()[1].class);
+}
