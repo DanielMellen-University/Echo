@@ -4,6 +4,7 @@
 const std = @import("std");
 
 pub const exit = @import("cli/exit.zig");
+pub const args = @import("cli/args.zig");
 
 test {
     std.testing.refAllDecls(@This());
