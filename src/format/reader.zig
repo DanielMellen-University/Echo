@@ -33,6 +33,29 @@ pub const Reason = enum {
     event_count_mismatch,
     /// The chunk header's first tick differs from its first event's tick.
     first_tick_mismatch,
+    /// An extension class without the optional flag.
+    unknown_required_record,
+    backwards_tick,
+    /// Same tick as the previous event with an ordinal that is not higher.
+    duplicate_ordinal,
+};
+
+/// Running totals over the events of the verified chunks.
+pub const Tally = struct {
+    event_chunks: u64 = 0,
+    /// All events, skipped optional ones included.
+    events: u64 = 0,
+    inputs: u64 = 0,
+    observations: u64 = 0,
+    checkpoints: u64 = 0,
+    /// Events of an unknown class with the optional flag.
+    skipped_optional: u64 = 0,
+    last: ?struct { tick: u64, ordinal: u32 } = null,
+
+    /// Tick of the last event, 0 when there are none.
+    pub fn finalTick(self: Tally) u64 {
+        return if (self.last) |l| l.tick else 0;
+    }
 };
 
 /// One verified chunk.
@@ -67,6 +90,7 @@ pub const Trace = struct {
     chunks: std.ArrayList(ChunkInfo) = .empty,
     /// Events of the verified chunks in file order, optional ones included.
     events: std.ArrayList(TraceEvent) = .empty,
+    tally: Tally = .{},
     terminal: ?Terminal = null,
     /// End of the last verified chunk.
     verified_end_offset: usize = 0,
@@ -155,7 +179,11 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
 /// chunk's events are dropped again, so only verified chunks contribute.
 fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{ OutOfMemory, Stop }!void {
     const mark = t.events.items.len;
-    errdefer t.events.shrinkRetainingCapacity(mark);
+    const saved = t.tally;
+    errdefer {
+        t.events.shrinkRetainingCapacity(mark);
+        t.tally = saved;
+    }
     const payload_offset = chunk_offset + layout.chunk_header_len;
     var it = event.Iterator.init(payload);
     var seen: u64 = 0;
@@ -165,10 +193,27 @@ fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usi
         const item = next orelse break;
         const ev = item.event;
         if (seen == 0 and ev.tick != h.first_tick) return t.stop(.corrupt, .first_tick_mismatch, chunk_offset);
+        if (t.tally.last) |last| {
+            if (ev.tick < last.tick) return t.stop(.corrupt, .backwards_tick, event_offset);
+            if (ev.tick == last.tick and ev.ordinal <= last.ordinal) return t.stop(.corrupt, .duplicate_ordinal, event_offset);
+        }
+        // Skipped optional events still take part in the (tick, ordinal) order.
+        t.tally.last = .{ .tick = ev.tick, .ordinal = ev.ordinal };
+        t.tally.events += 1;
+        switch (ev.class) {
+            .input => t.tally.inputs += 1,
+            .observation => t.tally.observations += 1,
+            .checkpoint => t.tally.checkpoints += 1,
+            _ => {
+                if (!ev.isOptional()) return t.stop(.corrupt, .unknown_required_record, event_offset);
+                t.tally.skipped_optional += 1;
+            },
+        }
         try t.events.append(gpa, .{ .event = ev, .chunk = h.sequence, .offset = event_offset });
         seen += 1;
     }
     if (seen != h.event_count) return t.stop(.corrupt, .event_count_mismatch, chunk_offset);
+    t.tally.event_chunks += 1;
 }
 
 const writer = @import("writer.zig");
@@ -367,4 +412,57 @@ test "event framing errors inside a verified chunk are corrupt" {
         try std.testing.expectEqual(@as(usize, 1), t.chunks.items.len);
         try std.testing.expectEqual(@as(usize, 2), t.events.items.len);
     }
+}
+
+/// Builds a one chunk trace from raw events, bypassing the writer's checks.
+fn rawTrace(gpa: Allocator, events: []const event.Event) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, &(FileHeader{}).encode());
+    var payload: std.ArrayList(u8) = .empty;
+    defer payload.deinit(gpa);
+    for (events) |ev| try event.append(gpa, &payload, ev);
+    try chunk.append(gpa, &out, .{ .chunk_type = .events, .sequence = 0, .payload_len = @intCast(payload.items.len), .first_tick = events[0].tick, .event_count = @intCast(events.len) }, payload.items);
+    return out.toOwnedSlice(gpa);
+}
+
+test "ordering and unknown required records are corrupt at the event offset" {
+    const gpa = std.testing.allocator;
+    const second = layout.file_header_len + layout.chunk_header_len + layout.event_header_len;
+    const Case = struct { events: []const event.Event, reason: Reason };
+    const cases = [_]Case{
+        .{ .events = &.{ .{ .class = .input, .tick = 4, .ordinal = 0 }, .{ .class = .input, .tick = 3, .ordinal = 1 } }, .reason = .backwards_tick },
+        .{ .events = &.{ .{ .class = .input, .tick = 0, .ordinal = 0 }, .{ .class = .input, .tick = 0, .ordinal = 0 } }, .reason = .duplicate_ordinal },
+        .{ .events = &.{ .{ .class = .input, .tick = 0, .ordinal = 1 }, .{ .class = .input, .tick = 0, .ordinal = 0 } }, .reason = .duplicate_ordinal },
+        .{ .events = &.{ .{ .class = .input, .tick = 0, .ordinal = 0 }, .{ .class = @fromBackingInt(@intCast(0x41)), .tick = 0, .ordinal = 1 } }, .reason = .unknown_required_record },
+    };
+    for (cases) |c| {
+        const data = try rawTrace(gpa, c.events);
+        defer gpa.free(data);
+        var t = try read(gpa, data);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(Status.corrupt, t.status);
+        try std.testing.expectEqual(c.reason, t.reason);
+        try std.testing.expectEqual(@as(?usize, second), t.first_bad_offset);
+        try std.testing.expectEqual(@as(usize, 0), t.events.items.len);
+        try std.testing.expectEqual(Tally{}, t.tally);
+    }
+}
+
+test "unknown optional records are kept, counted, and ordered" {
+    const gpa = std.testing.allocator;
+    const opt: event.Class = @fromBackingInt(@intCast(0x42));
+    const data = try rawTrace(gpa, &.{
+        .{ .class = .input, .tick = 0, .ordinal = 0 },
+        .{ .class = opt, .flags = event.flag_optional, .tick = 0, .ordinal = 1, .payload = "\x00x" },
+        .{ .class = .observation, .tick = 0, .ordinal = 2 },
+    });
+    defer gpa.free(data);
+    var t = try read(gpa, data);
+    defer t.deinit(gpa);
+    // No terminal record, but the chunk itself verified.
+    try std.testing.expectEqual(Reason.missing_terminal, t.reason);
+    try std.testing.expectEqual(@as(u64, 1), t.tally.skipped_optional);
+    try std.testing.expectEqual(@as(u64, 3), t.tally.events);
+    try std.testing.expectEqual(@as(usize, 3), t.events.items.len);
 }
