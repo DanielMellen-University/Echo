@@ -64,3 +64,34 @@ test "version, help, subcommand help, and unknown command" {
     try std.testing.expectEqual(@as(u8, 2), bad.code);
     try std.testing.expect(std.mem.indexOf(u8, bad.stderr, "unknown command") != null);
 }
+
+test "record writes the demo seed trace and inspect classifies it complete" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trace_path = try tmpFile(gpa, &tmp.sub_path, "demo.echo");
+    defer gpa.free(trace_path);
+    const trans_path = try tmpFile(gpa, &tmp.sub_path, "demo.transcript");
+    defer gpa.free(trans_path);
+
+    var rec = try runEcho(gpa, &.{ "record", "--out", trace_path, "--transcript", trans_path });
+    defer rec.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), rec.code);
+    try std.testing.expect(std.mem.indexOf(u8, rec.stdout, "seed: 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rec.stdout, "ticks: 12\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rec.stdout, "jobs: 8\n") != null);
+
+    const want_trans = try readFile(gpa, "fixtures/replay/clean.transcript");
+    defer gpa.free(want_trans);
+    const got_trans = try readFile(gpa, trans_path);
+    defer gpa.free(got_trans);
+    try std.testing.expectEqualStrings(want_trans, got_trans);
+
+    var insp = try runEcho(gpa, &.{ "inspect", trace_path, "--index" });
+    defer insp.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), insp.code);
+    try std.testing.expect(std.mem.indexOf(u8, insp.stdout, "status: complete\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, insp.stdout, "seed=6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, insp.stdout, "index (") != null);
+}
