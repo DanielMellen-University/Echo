@@ -208,3 +208,28 @@ test "the fixture transcripts first differ at tick 6 with the expected digests" 
     try std.testing.expect(d.parsed.value.object.get("final_checkpoint_equal").?.bool);
     try std.testing.expectEqualSlices(u8, a[a.len - 1].payload, b[b.len - 1].payload);
 }
+
+test "replaying the seeded trace with the tie reversed reports tick 6" {
+    const gpa = std.testing.allocator;
+    var d = try Divergence.load(gpa);
+    defer d.deinit();
+    var l = try loadTrace(gpa, "fixtures/seeded-jobqueue.echo");
+    defer gpa.free(l.data);
+    defer l.trace.deinit(gpa);
+
+    var v = try replay.verify(gpa, &l.trace, .{ .reverse_tie_at = 6 });
+    defer v.deinit();
+    try expectTranscript(gpa, "fixtures/replay/diverged.transcript", v.replayed);
+    try expectFixtureMismatch(gpa, d, v.mismatch().?);
+}
+
+test "two fresh recordings report the same divergence as the fixture" {
+    const gpa = std.testing.allocator;
+    var d = try Divergence.load(gpa);
+    defer d.deinit();
+    var clean = try replay.record(gpa, .{ .seed = seed, .ticks = ticks, .jobs = jobs });
+    defer clean.deinit();
+    var diverged = try replay.record(gpa, .{ .seed = seed, .ticks = ticks, .jobs = jobs, .reverse_tie_at = 6 });
+    defer diverged.deinit();
+    try expectFixtureMismatch(gpa, d, replay.firstMismatch(clean.items(), diverged.items()).?);
+}
