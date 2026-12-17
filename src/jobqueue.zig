@@ -239,3 +239,49 @@ test "digest hashes the canonical bytes and depends on queue order" {
     std.mem.swap(Slot, &s.queue.items[0], &s.queue.items[1]);
     try std.testing.expect(!std.mem.eql(u8, &before, &s.digest()));
 }
+
+/// Index of the waiting job to start: highest priority, lowest job id on a
+/// tie. With reverse_tie set, a tie for the top priority picks the second
+/// job instead, which is how the controlled divergence is made.
+pub fn pick(queue: []const Slot, reverse_tie: bool) ?usize {
+    var best: ?usize = null;
+    var second: ?usize = null;
+    for (queue, 0..) |s, i| {
+        if (best == null or ranksAbove(s, queue[best.?])) {
+            second = best;
+            best = i;
+        } else if (second == null or ranksAbove(s, queue[second.?])) {
+            second = i;
+        }
+    }
+    const b = best orelse return null;
+    if (reverse_tie) {
+        if (second) |s| if (queue[s].priority == queue[b].priority) return s;
+    }
+    return b;
+}
+
+fn ranksAbove(a: Slot, b: Slot) bool {
+    if (a.priority != b.priority) return a.priority > b.priority;
+    return a.id < b.id;
+}
+
+test "pick prefers priority, then the lowest job id" {
+    const q = [_]Slot{
+        .{ .id = 4, .priority = 1, .service = 1 },
+        .{ .id = 2, .priority = 0, .service = 1 },
+        .{ .id = 3, .priority = 1, .service = 1 },
+    };
+    try std.testing.expectEqual(@as(?usize, 2), pick(&q, false));
+    try std.testing.expectEqual(@as(?usize, 0), pick(&q, true));
+    try std.testing.expectEqual(@as(?usize, null), pick(&.{}, false));
+}
+
+test "reverse tie does nothing without a tie" {
+    const q = [_]Slot{
+        .{ .id = 1, .priority = 0, .service = 1 },
+        .{ .id = 2, .priority = 2, .service = 1 },
+    };
+    try std.testing.expectEqual(@as(?usize, 1), pick(&q, true));
+    try std.testing.expectEqual(@as(?usize, 0), pick(q[0..1], true));
+}
