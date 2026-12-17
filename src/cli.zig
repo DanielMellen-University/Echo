@@ -7,6 +7,7 @@ pub const exit = @import("cli/exit.zig");
 pub const args = @import("cli/args.zig");
 pub const fs = @import("cli/fs.zig");
 pub const output = @import("cli/output.zig");
+pub const record = @import("cli/record.zig");
 
 test {
     std.testing.refAllDecls(@This());
