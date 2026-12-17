@@ -1,0 +1,10 @@
+//! The Echo v1 trace format codec. DESIGN.md specifies the bytes and the
+//! fixtures in fixtures/ pin them.
+
+const std = @import("std");
+
+pub const bytes = @import("format/bytes.zig");
+
+test {
+    std.testing.refAllDecls(@This());
+}
