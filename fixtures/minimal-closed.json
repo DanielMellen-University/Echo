@@ -1,0 +1,30 @@
+{
+  "description": "File header with producer_id 0 and schema_id 0, seed 0, followed by one terminal chunk and nothing else.",
+  "size": 120,
+  "status": "complete",
+  "chunks": [
+    {
+      "offset": 36,
+      "type": 2,
+      "seq": 0,
+      "payload_len": 44,
+      "first_tick": 0,
+      "event_count": 0,
+      "crc32c": "044aeb9d",
+      "crc_ok": true,
+      "end_marker_ok": true,
+      "complete": true,
+      "payload_offset": 68
+    }
+  ],
+  "terminal": {
+    "chunk_count": 0,
+    "event_count": 0,
+    "input_count": 0,
+    "observation_count": 0,
+    "checkpoint_count": 0,
+    "final_tick": 0,
+    "status": 0
+  },
+  "events": []
+}

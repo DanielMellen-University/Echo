@@ -1,0 +1,7 @@
+{
+  "description": "seeded-jobqueue.echo followed by three extra bytes.",
+  "size": 1713,
+  "status": "corrupt",
+  "reason": "trailing_bytes",
+  "first_bad_offset": 1710
+}

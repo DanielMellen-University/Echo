@@ -1,0 +1,7 @@
+{
+  "description": "seeded-jobqueue.echo with producer_id 7 and schema_id 9, a generic non-Relic producer. Inspection works; replay needs a matching adapter.",
+  "size": 1710,
+  "status": "complete",
+  "producer_id": 7,
+  "schema_id": 9
+}

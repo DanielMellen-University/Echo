@@ -1,0 +1,5 @@
+{
+  "description": "Clean seeded run with the last record of tick 3 and the first record of tick 4 swapped, so a tick goes backwards.",
+  "status": "corrupt",
+  "reason": "backwards_tick"
+}

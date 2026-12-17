@@ -1,0 +1,38 @@
+{
+  "description": "Controlled divergence: same seed and inputs, but at tick 6 the scheduler picks the second of two waiting jobs with equal priority.",
+  "seed": 6,
+  "reverse_tie_at": 6,
+  "first_mismatch_tick": 6,
+  "expected_checkpoint": "c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a",
+  "actual_checkpoint": "bcde4a024d1577e722e9c0b89b456a5ca6276fc5a30bc13ca5ae74db7d37c323",
+  "expected_records_at_tick": [
+    {
+      "cls": "observation",
+      "ordinal": 0,
+      "payload": "0100000001000000"
+    },
+    {
+      "cls": "observation",
+      "ordinal": 1,
+      "payload": "0200000001000000"
+    },
+    {
+      "cls": "checkpoint",
+      "ordinal": 2,
+      "payload": "c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a"
+    }
+  ],
+  "actual_records_at_tick": [
+    {
+      "cls": "observation",
+      "ordinal": 0,
+      "payload": "0100000003000000"
+    },
+    {
+      "cls": "checkpoint",
+      "ordinal": 1,
+      "payload": "bcde4a024d1577e722e9c0b89b456a5ca6276fc5a30bc13ca5ae74db7d37c323"
+    }
+  ],
+  "final_checkpoint_equal": true
+}

@@ -1,0 +1,48 @@
+{
+  "description": "Chunk index rebuilt by scanning seeded-jobqueue.echo. Repeated scans must give the same list.",
+  "source": "seeded-jobqueue.echo",
+  "index": [
+    {
+      "seq": 0,
+      "offset": 36,
+      "first_tick": 0,
+      "event_count": 8,
+      "type": 1
+    },
+    {
+      "seq": 1,
+      "offset": 412,
+      "first_tick": 2,
+      "event_count": 6,
+      "type": 1
+    },
+    {
+      "seq": 2,
+      "offset": 738,
+      "first_tick": 5,
+      "event_count": 7,
+      "type": 1
+    },
+    {
+      "seq": 3,
+      "offset": 1074,
+      "first_tick": 8,
+      "event_count": 8,
+      "type": 1
+    },
+    {
+      "seq": 4,
+      "offset": 1442,
+      "first_tick": 10,
+      "event_count": 3,
+      "type": 1
+    },
+    {
+      "seq": 5,
+      "offset": 1626,
+      "first_tick": 11,
+      "event_count": 0,
+      "type": 2
+    }
+  ]
+}

@@ -1,0 +1,352 @@
+{
+  "description": "seeded-jobqueue.echo plus a second optional record (class 0x42) at tick 2. Readers skip it but keep it in (tick, ordinal) order.",
+  "size": 1743,
+  "status": "complete",
+  "skipped_optional_records": 2,
+  "chunks": [
+    {
+      "offset": 36,
+      "type": 1,
+      "seq": 0,
+      "payload_len": 336,
+      "first_tick": 0,
+      "event_count": 8,
+      "crc32c": "a6e16bee",
+      "crc_ok": true,
+      "end_marker_ok": true,
+      "complete": true,
+      "payload_offset": 68
+    },
+    {
+      "offset": 412,
+      "type": 1,
+      "seq": 1,
+      "payload_len": 319,
+      "first_tick": 2,
+      "event_count": 7,
+      "crc32c": "949ad483",
+      "crc_ok": true,
+      "end_marker_ok": true,
+      "complete": true,
+      "payload_offset": 444
+    },
+    {
+      "offset": 771,
+      "type": 1,
+      "seq": 2,
+      "payload_len": 296,
+      "first_tick": 5,
+      "event_count": 7,
+      "crc32c": "820cf4fd",
+      "crc_ok": true,
+      "end_marker_ok": true,
+      "complete": true,
+      "payload_offset": 803
+    },
+    {
+      "offset": 1107,
+      "type": 1,
+      "seq": 3,
+      "payload_len": 328,
+      "first_tick": 8,
+      "event_count": 8,
+      "crc32c": "ab9817da",
+      "crc_ok": true,
+      "end_marker_ok": true,
+      "complete": true,
+      "payload_offset": 1139
+    },
+    {
+      "offset": 1475,
+      "type": 1,
+      "seq": 4,
+      "payload_len": 144,
+      "first_tick": 10,
+      "event_count": 3,
+      "crc32c": "53887f3f",
+      "crc_ok": true,
+      "end_marker_ok": true,
+      "complete": true,
+      "payload_offset": 1507
+    },
+    {
+      "offset": 1659,
+      "type": 2,
+      "seq": 5,
+      "payload_len": 44,
+      "first_tick": 11,
+      "event_count": 0,
+      "crc32c": "48ba92be",
+      "crc_ok": true,
+      "end_marker_ok": true,
+      "complete": true,
+      "payload_offset": 1691
+    }
+  ],
+  "events": [
+    {
+      "chunk": 0,
+      "cls": 1,
+      "flags": 0,
+      "tick": 0,
+      "ordinal": 0,
+      "payload": "01020200000000000000000000000000"
+    },
+    {
+      "chunk": 0,
+      "cls": 1,
+      "flags": 0,
+      "tick": 0,
+      "ordinal": 1,
+      "payload": "01000100010000000000000000000000"
+    },
+    {
+      "chunk": 0,
+      "cls": 1,
+      "flags": 0,
+      "tick": 0,
+      "ordinal": 2,
+      "payload": "01020400020000000000000000000000"
+    },
+    {
+      "chunk": 0,
+      "cls": 2,
+      "flags": 0,
+      "tick": 0,
+      "ordinal": 3,
+      "payload": "0102000000000000"
+    },
+    {
+      "chunk": 0,
+      "cls": 3,
+      "flags": 0,
+      "tick": 0,
+      "ordinal": 4,
+      "payload": "737fa54b932ddc2584a63bb2b6bc4d779fdeeea9e0a9c49111b7c4a490e551c4"
+    },
+    {
+      "chunk": 0,
+      "cls": 1,
+      "flags": 0,
+      "tick": 1,
+      "ordinal": 0,
+      "payload": "01000200030000000100000000000000"
+    },
+    {
+      "chunk": 0,
+      "cls": 2,
+      "flags": 0,
+      "tick": 1,
+      "ordinal": 1,
+      "payload": "0202000000000000"
+    },
+    {
+      "chunk": 0,
+      "cls": 3,
+      "flags": 0,
+      "tick": 1,
+      "ordinal": 2,
+      "payload": "a222fc7a41327fa959ae9a58372dec18879646c50c21073bf81b009b912bfa51"
+    },
+    {
+      "chunk": 1,
+      "cls": 2,
+      "flags": 0,
+      "tick": 2,
+      "ordinal": 0,
+      "payload": "0102000002000000"
+    },
+    {
+      "chunk": 1,
+      "cls": 3,
+      "flags": 0,
+      "tick": 2,
+      "ordinal": 1,
+      "payload": "4b1c511220ceda09f4a06640ca80311e5018d41ff69845295c7f53a9180d1014"
+    },
+    {
+      "chunk": 1,
+      "cls": 64,
+      "flags": 1,
+      "tick": 2,
+      "ordinal": 2,
+      "payload": "006563686f00ff1062696e617279007061796c6f6164"
+    },
+    {
+      "chunk": 1,
+      "cls": 66,
+      "flags": 1,
+      "tick": 2,
+      "ordinal": 3,
+      "payload": "010066757475726500"
+    },
+    {
+      "chunk": 1,
+      "cls": 3,
+      "flags": 0,
+      "tick": 3,
+      "ordinal": 0,
+      "payload": "cc1de660c2ed28718f35ea7a0e134af6ae7e155d6853a301cece237d1fad7055"
+    },
+    {
+      "chunk": 1,
+      "cls": 1,
+      "flags": 0,
+      "tick": 4,
+      "ordinal": 0,
+      "payload": "01000100050000000400000000000000"
+    },
+    {
+      "chunk": 1,
+      "cls": 3,
+      "flags": 0,
+      "tick": 4,
+      "ordinal": 1,
+      "payload": "23b4da3cbe8429c6783b4d63c31731b06bcff115257d3c129b9f0ba99c4846fd"
+    },
+    {
+      "chunk": 2,
+      "cls": 2,
+      "flags": 0,
+      "tick": 5,
+      "ordinal": 0,
+      "payload": "0202000002000000"
+    },
+    {
+      "chunk": 2,
+      "cls": 3,
+      "flags": 0,
+      "tick": 5,
+      "ordinal": 1,
+      "payload": "a4b688577da582601a4abb50ad683b9ba71323fcfb5fc7278a2254132e49310e"
+    },
+    {
+      "chunk": 2,
+      "cls": 2,
+      "flags": 0,
+      "tick": 6,
+      "ordinal": 0,
+      "payload": "0100000001000000"
+    },
+    {
+      "chunk": 2,
+      "cls": 2,
+      "flags": 0,
+      "tick": 6,
+      "ordinal": 1,
+      "payload": "0200000001000000"
+    },
+    {
+      "chunk": 2,
+      "cls": 3,
+      "flags": 0,
+      "tick": 6,
+      "ordinal": 2,
+      "payload": "c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a"
+    },
+    {
+      "chunk": 2,
+      "cls": 2,
+      "flags": 0,
+      "tick": 7,
+      "ordinal": 0,
+      "payload": "0100000003000000"
+    },
+    {
+      "chunk": 2,
+      "cls": 3,
+      "flags": 0,
+      "tick": 7,
+      "ordinal": 1,
+      "payload": "0f6db9532976a57597667d51b4ec51b608c1982afa07343f51e32b5f848e14a0"
+    },
+    {
+      "chunk": 3,
+      "cls": 1,
+      "flags": 0,
+      "tick": 8,
+      "ordinal": 0,
+      "payload": "01010100070000000800000000000000"
+    },
+    {
+      "chunk": 3,
+      "cls": 2,
+      "flags": 0,
+      "tick": 8,
+      "ordinal": 1,
+      "payload": "0200000003000000"
+    },
+    {
+      "chunk": 3,
+      "cls": 3,
+      "flags": 0,
+      "tick": 8,
+      "ordinal": 2,
+      "payload": "de1887a44c39c4faefd5960073e72310f958794e8fb5f665a46464349cd56a9a"
+    },
+    {
+      "chunk": 3,
+      "cls": 1,
+      "flags": 0,
+      "tick": 9,
+      "ordinal": 0,
+      "payload": "01000300040000000900000000000000"
+    },
+    {
+      "chunk": 3,
+      "cls": 1,
+      "flags": 0,
+      "tick": 9,
+      "ordinal": 1,
+      "payload": "01000500060000000900000000000000"
+    },
+    {
+      "chunk": 3,
+      "cls": 2,
+      "flags": 0,
+      "tick": 9,
+      "ordinal": 2,
+      "payload": "0101000007000000"
+    },
+    {
+      "chunk": 3,
+      "cls": 2,
+      "flags": 0,
+      "tick": 9,
+      "ordinal": 3,
+      "payload": "0201000007000000"
+    },
+    {
+      "chunk": 3,
+      "cls": 3,
+      "flags": 0,
+      "tick": 9,
+      "ordinal": 4,
+      "payload": "e322810067fa7077ebe86da95db5dc021aaac3aacddc402774b5f992558bd3a5"
+    },
+    {
+      "chunk": 4,
+      "cls": 2,
+      "flags": 0,
+      "tick": 10,
+      "ordinal": 0,
+      "payload": "0100000004000000"
+    },
+    {
+      "chunk": 4,
+      "cls": 3,
+      "flags": 0,
+      "tick": 10,
+      "ordinal": 1,
+      "payload": "f2ce24bf360625d02d67f16f1687711418602f52026161d358eef8b0b7b54c2e"
+    },
+    {
+      "chunk": 4,
+      "cls": 3,
+      "flags": 0,
+      "tick": 11,
+      "ordinal": 0,
+      "payload": "f307885e427f0ccbbf24033352e130cbcbc76b5af9b7856557695c675dc1e8ae"
+    }
+  ]
+}

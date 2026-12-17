@@ -1,0 +1,7 @@
+{
+  "description": "seeded-jobqueue.echo with major version 2 in the file header.",
+  "size": 1710,
+  "status": "corrupt",
+  "reason": "unsupported_major",
+  "first_bad_offset": 4
+}

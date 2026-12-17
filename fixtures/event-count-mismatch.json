@@ -1,0 +1,6 @@
+{
+  "description": "seeded-jobqueue.echo with event_count of chunk sequence 1 increased by one, CRC recomputed.",
+  "status": "corrupt",
+  "reason": "event_count_mismatch",
+  "first_bad_offset": 412
+}

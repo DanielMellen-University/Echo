@@ -1,0 +1,5 @@
+{
+  "description": "Clean seeded run where the second record of tick 0 repeats ordinal 0 of the first record of tick 0.",
+  "status": "corrupt",
+  "reason": "duplicate_ordinal"
+}

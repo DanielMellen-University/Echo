@@ -1,0 +1,13 @@
+{
+  "description": "Chunk index rebuilt from truncated-payload.echo. The unverified tail chunk is not indexed.",
+  "source": "truncated-payload.echo",
+  "index": [
+    {
+      "seq": 0,
+      "offset": 36,
+      "first_tick": 0,
+      "event_count": 8,
+      "type": 1
+    }
+  ]
+}

@@ -1,0 +1,217 @@
+# Echo design
+
+This document fixes the Echo v1 trace format and the rules for deterministic replay. The shared fixtures in `fixtures/` pin these bytes. If code and this document disagree, settle it against the fixtures and update one of them on purpose.
+
+## Goals
+
+Echo records the inputs and key outputs of a run, replays the run on a virtual clock, and finds the first tick where another run diverges. The format is producer neutral. A later producer, such as a Relic runner, can write the same envelope with its own schema.
+
+## Encoding rules
+
+- Every integer is fixed width and little endian.
+- Every variable length field has an explicit length.
+- No Zig structs, enum layouts, `usize` values, pointers, or native endian memory are written to disk.
+- Lengths and length arithmetic are checked before allocating or slicing.
+- Chunks are not compressed.
+
+## File layout
+
+```text
+file header
+event chunk 0
+event chunk 1
+...
+terminal chunk
+```
+
+### File header (36 bytes)
+
+| Offset | Size | Field | Value in v1 |
+| --- | --- | --- | --- |
+| 0 | 4 | magic | `ECHO` (45 43 48 4f) |
+| 4 | 2 | major version | 1 |
+| 6 | 2 | minor version | 0 |
+| 8 | 2 | header length | 36 or more |
+| 10 | 2 | flags | 0 |
+| 12 | 4 | producer id | 1 for the job queue demo, 0 for none |
+| 16 | 4 | producer version | 1 |
+| 20 | 2 | schema id | 1 for the job queue state, 0 for none |
+| 22 | 2 | schema version | 1 |
+| 24 | 2 | tick unit | 1 means one simulation step |
+| 26 | 2 | reserved | 0 |
+| 28 | 8 | seed | u64 seed of the run |
+
+A reader rejects a major version other than 1. A higher minor version is accepted, and header bytes past offset 36 up to the header length are skipped. A file shorter than the header length is corrupt (`short_file_header`), not an empty trace.
+
+### Chunk
+
+Each chunk, including the terminal chunk, has a 32 byte header, a payload, a CRC-32C, and a 4 byte end marker.
+
+| Offset | Size | Field | Notes |
+| --- | --- | --- | --- |
+| 0 | 4 | chunk magic | `ECHC` (45 43 48 43) |
+| 4 | 2 | chunk type | 1 event chunk, 2 terminal chunk |
+| 6 | 2 | flags | 0 |
+| 8 | 4 | sequence | starts at 0 and increases by 1 for every chunk |
+| 12 | 4 | payload length | bytes of payload, at most 16 MiB |
+| 16 | 8 | first tick | tick of the first event in the chunk; final tick for the terminal chunk |
+| 24 | 4 | event count | number of events in the payload; 0 for the terminal chunk |
+| 28 | 4 | reserved | 0 |
+| 32 | n | payload | events, or the terminal record |
+| 32 + n | 4 | CRC-32C | over the 32 byte chunk header and the payload |
+| 36 + n | 4 | end marker | `EHCE` (45 48 43 45) |
+
+The end marker lets a reader tell a chunk that was cut off from a complete chunk whose checksum is wrong.
+
+### Event
+
+| Offset | Size | Field | Notes |
+| --- | --- | --- | --- |
+| 0 | 4 | body length | bytes that follow this field, 20 plus the payload length |
+| 4 | 1 | class | 1 input, 2 observation, 3 state checkpoint, other values are extensions |
+| 5 | 1 | flags | bit 0 set means optional |
+| 6 | 2 | reserved | 0 |
+| 8 | 8 | tick | virtual tick |
+| 16 | 4 | ordinal | position within the tick, starts at 0 |
+| 20 | 4 | payload length | |
+| 24 | n | payload | opaque to the common reader |
+
+Events are ordered by (tick, ordinal). Ticks never go backwards. Within one tick, ordinals strictly increase. A chunk never splits an event.
+
+An unknown class with the optional flag is skipped, but it still takes part in the (tick, ordinal) order. An unknown class without the optional flag is an error.
+
+### Terminal record
+
+The terminal chunk has chunk type 2 and a 44 byte payload.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 8 | event chunk count |
+| 8 | 8 | total event count, including skipped optional events |
+| 16 | 8 | input count |
+| 24 | 8 | observation count |
+| 32 | 8 | checkpoint count |
+| 40 | 1 | status, 0 means completed |
+| 41 | 1 | reserved, 0 |
+| 42 | 2 | reserved, 0 |
+
+The terminal record proves the writer finished. There is no whole file checksum in v1.
+
+## CRC-32C
+
+CRC-32C (Castagnoli): reflected polynomial `0x82F63B78`, initial value `0xFFFFFFFF`, final xor `0xFFFFFFFF`. The check value for the ASCII string `123456789` is `0xE3069283`. The CRC covers the chunk header and payload only, not the CRC field or the end marker.
+
+## Reader results
+
+A reader reports one of three outcomes:
+
+- **Complete.** Every chunk verifies and is in sequence, the terminal record matches the counts and final tick that were read, and nothing follows it.
+- **Incomplete.** The file ends inside the last chunk, or after a valid chunk without a valid terminal record. The reader returns the verified prefix and marks the trace incomplete. Bytes of the unfinished tail are never trusted, and a damaged final length is treated the same way, as an unverified tail.
+- **Corrupt.** A complete chunk fails its CRC, or verified data breaks a rule: bad magic, unsupported major version, sequence gap, event spilling past its chunk, event count mismatch, unknown required record, backwards tick, repeated ordinal, terminal counts that disagree, or bytes after the terminal record. The reader reports the offset of the failing chunk or event and does not skip ahead to resynchronize.
+
+A chunk index can be rebuilt by scanning the verified chunks. It never includes unverified tail bytes, and repeated scans give the same index.
+
+## Canonical state and digests
+
+Each producer schema defines its own canonical state encoding. The job queue schema uses a fixed field order, fixed widths, stable job ids, and queue order as is. A future schema with maps writes keys in sorted byte order. Canonical state never contains pointers, addresses, `usize`, or wall clock fields.
+
+A checkpoint event carries the 32 byte SHA-256 digest of the canonical state. The generic reader compares digests and does not interpret state. Digests are only comparable under the same schema id and schema version. A schema mismatch is an error, not a divergence.
+
+## Deterministic replay
+
+A replay starts from the same adapter, the same initial state, and the recorded inputs. Two runs count as the same run only when all of these match:
+
+1. The same events in the same (tick, ordinal) order.
+2. The same canonical observation bytes in that order.
+3. The same checkpoint digest at the same ticks.
+4. The same terminal state, stop reason, and final tick.
+
+A matching final digest alone is not a pass, because a run can diverge and later converge. The controlled divergence fixture does exactly that: its final checkpoint equals the clean run, but it first differs at tick 6. Echo reports the earliest mismatch. The demo writes a checkpoint every tick, so a state only divergence is pinned to its tick.
+
+Platform differences are ruled out as follows:
+
+- Integer width: fixed width fields on disk and explicit integer types in the adapter. Overflow is checked, except where SplitMix64 requires wrapping.
+- Order: scheduler ties are broken by priority, then lowest job id. Never by hash order or thread completion order.
+- Floating point: none in v1. Time, durations, and priorities are integers.
+- Clock and randomness: virtual time comes from the recorded events, and randomness comes from SplitMix64 seeded from the header.
+
+### Transcript
+
+Replay results are compared as a canonical transcript, one line per record:
+
+```text
+<tick> <ordinal> <input|observation|checkpoint> <payload hex>
+```
+
+Chunk boundaries and optional records are not part of the transcript.
+
+## Seeded job queue demo
+
+- One worker. The run lasts a fixed number of ticks, 12 in the fixtures.
+- The seed is the u64 in the file header.
+- Setup draws the jobs from SplitMix64 in job id order. For each job it draws an arrival tick in [0, ticks), a service time in [1, 5], and a priority in [0, 2].
+- Each tick runs in this order:
+  1. Jobs whose arrival tick is this tick join the back of the queue, in job id order. Each arrival is an input event.
+  2. If the worker is idle and the queue is not empty, it starts the waiting job with the highest priority, lowest job id on a tie. This is an observation event.
+  3. If a job is running, its remaining service time drops by 1. If it reaches 0, the job finishes at the end of this tick. This is an observation event.
+  4. A checkpoint event records the state digest at the end of the tick.
+- Input payload (16 bytes): kind u8 = 1 (arrival), priority u8, service u8, reserved u8, job id u32, arrival tick u64.
+- Observation payload (8 bytes): kind u8 (1 start, 2 finish), priority u8, reserved u16, job id u32.
+- Checkpoint payload: 32 byte SHA-256 digest.
+
+Canonical state for schema 1:
+
+| Size | Field |
+| --- | --- |
+| 23 | domain tag `echo.jobqueue.state.v1` followed by a zero byte |
+| 8 | seed |
+| 8 | SplitMix64 state after setup |
+| 8 | virtual clock, the number of finished ticks |
+| 1 | running flag, 1 if a job is running |
+| 1 | running job priority, 0 if idle |
+| 1 | running job remaining service, 0 if idle |
+| 1 | reserved, 0 |
+| 4 | running job id, 0 if idle |
+| 4 | queue length |
+| 4 | completed count |
+| 4 | started count |
+| 8 each | queued jobs in queue order: id u32, priority u8, service u8, reserved u16 |
+
+The digest is SHA-256 over these bytes, domain tag included.
+
+### SplitMix64
+
+State starts at the seed, zero included. Each call advances, then mixes, with wrapping arithmetic and no warmup:
+
+```text
+state = state + 0x9E3779B97F4A7C15
+z = state
+z = (z xor (z >> 30)) * 0xBF58476D1CE4E5B9
+z = (z xor (z >> 27)) * 0x94D049BB133111EB
+return z xor (z >> 31)
+```
+
+A bounded draw in [0, n) takes the lowest k bits of each word, where k is the number of bits needed for n - 1, and rejects values of n or more. Both platforms then consume the same words.
+
+Test vectors, first three raw words:
+
+| Seed | Word 1 | Word 2 | Word 3 |
+| --- | --- | --- | --- |
+| 0 | e220a8397b1dcdaf | 6e789e6aa1b965f4 | 06c45d188009454f |
+| 1 | 910a2dec89025cc1 | beeb8da1658eec67 | f893a2eefb32555e |
+
+Reference: https://prng.di.unimi.it/splitmix.c
+
+The fixture seed is 6. At tick 6 the scheduler has two waiting jobs with equal priority. The diverged run picks the second one there.
+
+## Release check
+
+Linux and Windows, on the same pinned Zig version, must produce byte identical transcripts for the checked-in trace and for a fresh recording of the fixture seed, and must report the same first mismatch at tick 6 with the same expected and actual details.
+
+## Out of v1
+
+- Compression and a whole file digest. SHA-256 is used only for checkpoint digests.
+- Floating point simulation or canonical float encoding.
+- A Relic runner, public bytecode format or verifier, and untrusted code isolation.
+- Transparent replay of arbitrary programs, OS calls, or thread schedules.
+- Live telemetry, network transport, hosted storage, and a viewer.

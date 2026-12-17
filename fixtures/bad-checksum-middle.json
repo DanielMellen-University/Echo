@@ -1,0 +1,9 @@
+{
+  "description": "seeded-jobqueue.echo with one payload byte of event chunk sequence 2 flipped; later chunks, including the terminal record, are intact.",
+  "size": 1710,
+  "status": "corrupt",
+  "reason": "bad_checksum",
+  "flipped_offset": 773,
+  "verified_chunks": 2,
+  "first_bad_offset": 738
+}

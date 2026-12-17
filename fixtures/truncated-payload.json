@@ -1,0 +1,9 @@
+{
+  "description": "seeded-jobqueue.echo cut inside the payload of event chunk sequence 1.",
+  "size": 587,
+  "status": "incomplete",
+  "reason": "unverified_tail",
+  "verified_chunks": 1,
+  "verified_end_offset": 412,
+  "first_bad_offset": 412
+}

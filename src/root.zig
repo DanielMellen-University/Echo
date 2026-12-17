@@ -1,0 +1,21 @@
+//! Echo: record, inspect, and replay execution traces on a virtual clock.
+//!
+//! This is the scaffold. The trace format codec, replay, and CLI commands are
+//! tracked in BACKLOG.md. The wire format is specified in DESIGN.md and pinned
+//! by the files in fixtures/.
+
+const std = @import("std");
+
+pub const splitmix64 = @import("splitmix64.zig");
+pub const crc32c = @import("crc32c.zig");
+pub const SplitMix64 = splitmix64.SplitMix64;
+
+pub const version = "0.0.0";
+pub const format_major: u16 = 1;
+pub const format_minor: u16 = 0;
+
+test {
+    std.testing.refAllDecls(@This());
+    _ = splitmix64;
+    _ = crc32c;
+}

@@ -1,0 +1,9 @@
+{
+  "description": "seeded-jobqueue.echo with the whole terminal chunk removed, ending on a clean chunk boundary.",
+  "size": 1626,
+  "status": "incomplete",
+  "reason": "missing_terminal",
+  "verified_chunks": 5,
+  "verified_end_offset": 1626,
+  "first_bad_offset": 1626
+}

@@ -1,0 +1,6 @@
+{
+  "description": "seeded-jobqueue.echo with the optional opaque record changed to class 0x41 without the optional flag.",
+  "size": 1710,
+  "status": "corrupt",
+  "reason": "unknown_required_record"
+}

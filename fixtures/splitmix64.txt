@@ -1,0 +1,5 @@
+# SplitMix64 raw output words, reference https://prng.di.unimi.it/splitmix.c
+# state starts at the seed, advance then mix, no warmup
+# seed state_bytes_le           out1             out2             out3
+0    00 00 00 00 00 00 00 00  e220a8397b1dcdaf 6e789e6aa1b965f4 06c45d188009454f
+1    01 00 00 00 00 00 00 00  910a2dec89025cc1 beeb8da1658eec67 f893a2eefb32555e

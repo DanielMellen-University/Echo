@@ -1,0 +1,7 @@
+{
+  "description": "seeded-jobqueue.echo with payload_len of event chunk sequence 1 set to 4294967280, above the 16 MiB chunk limit.",
+  "size": 1710,
+  "status": "corrupt",
+  "reason": "chunk_too_large",
+  "first_bad_offset": 412
+}

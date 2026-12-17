@@ -1,0 +1,7 @@
+{
+  "description": "The first 20 bytes of seeded-jobqueue.echo, inside the 36-byte file header.",
+  "size": 20,
+  "status": "corrupt",
+  "reason": "short_file_header",
+  "first_bad_offset": 0
+}

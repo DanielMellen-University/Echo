@@ -1,0 +1,5 @@
+{
+  "description": "seeded-jobqueue.echo with the length of the fourth event increased by 4096 so it runs past the end of its chunk. The chunk CRC is recomputed, so the failure is framing, not checksum.",
+  "status": "corrupt",
+  "reason": "event_spill"
+}

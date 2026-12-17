@@ -1,0 +1,52 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const mod = b.addModule("echo", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+    });
+
+    const exe = b.addExecutable(.{
+        .name = "echo",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "echo", .module = mod },
+            },
+        }),
+    });
+    b.installArtifact(exe);
+
+    const run_step = b.step("run", "Run the echo CLI");
+    const run_cmd = b.addRunArtifact(exe);
+    run_step.dependOn(&run_cmd.step);
+    run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
+
+    const test_step = b.step("test", "Run tests");
+
+    const mod_tests = b.addTest(.{ .root_module = mod });
+    test_step.dependOn(&b.addRunArtifact(mod_tests).step);
+
+    const exe_tests = b.addTest(.{ .root_module = exe.root_module });
+    test_step.dependOn(&b.addRunArtifact(exe_tests).step);
+
+    // Fixture checks read files from fixtures/ in the repository root.
+    const fixture_mod = b.createModule(.{
+        .root_source_file = b.path("tests/fixtures_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "echo", .module = mod },
+        },
+    });
+    const fixture_tests = b.addTest(.{ .root_module = fixture_mod });
+    const run_fixture_tests = b.addRunArtifact(fixture_tests);
+    run_fixture_tests.setCwd(b.path("."));
+    test_step.dependOn(&run_fixture_tests.step);
+}
