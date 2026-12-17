@@ -285,3 +285,94 @@ test "reverse tie does nothing without a tie" {
     try std.testing.expectEqual(@as(?usize, 1), pick(&q, true));
     try std.testing.expectEqual(@as(?usize, 0), pick(q[0..1], true));
 }
+
+pub const Sim = struct {
+    state: State,
+    /// Tick where a priority tie is broken the other way, or null.
+    reverse_tie_at: ?u64 = null,
+
+    pub fn init(seed: u64, rng_state: u64, reverse_tie_at: ?u64) Sim {
+        return .{ .state = .{ .seed = seed, .rng_state = rng_state }, .reverse_tie_at = reverse_tie_at };
+    }
+
+    pub fn deinit(self: *Sim, gpa: std.mem.Allocator) void {
+        self.state.deinit(gpa);
+        self.* = undefined;
+    }
+
+    /// Runs the tick the virtual clock points at. arrivals are the tick's
+    /// inputs in order. Each record goes to out.add(class, tick, payload):
+    /// the inputs, a start, a finish, then the checkpoint.
+    pub fn step(self: *Sim, gpa: std.mem.Allocator, arrivals: []const Arrival, out: anytype) !void {
+        const s = &self.state;
+        const tick = s.clock;
+        for (arrivals) |a| {
+            if (a.tick != tick) return error.BadInput;
+            try s.queue.append(gpa, .{ .id = a.job_id, .priority = a.priority, .service = a.service });
+            try out.add(.input, tick, &a.encode());
+        }
+        if (s.running == null) {
+            const reverse = if (self.reverse_tie_at) |t| t == tick else false;
+            if (pick(s.queue.items, reverse)) |i| {
+                const job = s.queue.orderedRemove(i);
+                s.running = job;
+                s.started = try std.math.add(u32, s.started, 1);
+                const obs = Observation{ .kind = .start, .priority = job.priority, .job_id = job.id };
+                try out.add(.observation, tick, &obs.encode());
+            }
+        }
+        if (s.running) |job| {
+            const left = job.service - 1;
+            if (left == 0) {
+                s.running = null;
+                s.completed = try std.math.add(u32, s.completed, 1);
+                const obs = Observation{ .kind = .finish, .priority = job.priority, .job_id = job.id };
+                try out.add(.observation, tick, &obs.encode());
+            } else {
+                s.running.?.service = left;
+            }
+        }
+        s.clock = try std.math.add(u64, tick, 1);
+        const d = s.digest();
+        try out.add(.checkpoint, tick, &d);
+    }
+};
+
+const TestSink = struct {
+    classes: [8]u8 = undefined,
+    len: usize = 0,
+
+    fn add(self: *TestSink, class: enum { input, observation, checkpoint }, tick: u64, payload: []const u8) !void {
+        _ = tick;
+        _ = payload;
+        self.classes[self.len] = @backingInt(class);
+        self.len += 1;
+    }
+};
+
+test "a tick queues arrivals, starts, serves, and checkpoints" {
+    const gpa = std.testing.allocator;
+    var sim = Sim.init(6, 0x6526b0e96899febb, null);
+    defer sim.deinit(gpa);
+    var sink = TestSink{};
+    const arrivals = [_]Arrival{
+        .{ .job_id = 0, .priority = 2, .service = 2, .tick = 0 },
+        .{ .job_id = 1, .priority = 0, .service = 1, .tick = 0 },
+        .{ .job_id = 2, .priority = 2, .service = 4, .tick = 0 },
+    };
+    try sim.step(gpa, &arrivals, &sink);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1, 2 }, sink.classes[0..sink.len]);
+    try std.testing.expectEqual(@as(u64, 1), sim.state.clock);
+    var want: Digest = undefined;
+    _ = try std.fmt.hexToBytes(&want, "737fa54b932ddc2584a63bb2b6bc4d779fdeeea9e0a9c49111b7c4a490e551c4");
+    try std.testing.expectEqualSlices(u8, &want, &sim.state.digest());
+}
+
+test "an arrival for another tick is rejected" {
+    const gpa = std.testing.allocator;
+    var sim = Sim.init(0, 0, null);
+    defer sim.deinit(gpa);
+    var sink = TestSink{};
+    const late = [_]Arrival{.{ .job_id = 0, .priority = 0, .service = 1, .tick = 3 }};
+    try std.testing.expectError(error.BadInput, sim.step(gpa, &late, &sink));
+}
