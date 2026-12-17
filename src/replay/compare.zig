@@ -89,3 +89,29 @@ test "the earliest differing tick wins even if the runs converge" {
     try std.testing.expectEqualStrings("x", m.expectedCheckpoint().?);
     try std.testing.expectEqualStrings("y", m.actualCheckpoint().?);
 }
+
+test "a missing or extra tick is a mismatch at that tick" {
+    const a = [_]Record{ r(0, 0, .checkpoint, "c0"), r(1, 0, .checkpoint, "c1") };
+    const short = [_]Record{r(0, 0, .checkpoint, "c0")};
+    const m = firstMismatch(&a, &short).?;
+    try std.testing.expectEqual(@as(u64, 1), m.tick);
+    try std.testing.expectEqual(@as(usize, 0), m.actual.len);
+    try std.testing.expect(m.actualCheckpoint() == null);
+    const n = firstMismatch(&short, &a).?;
+    try std.testing.expectEqual(@as(u64, 1), n.tick);
+    try std.testing.expectEqual(@as(usize, 0), n.expected.len);
+
+    const skip = [_]Record{ r(0, 0, .checkpoint, "c0"), r(2, 0, .checkpoint, "c2") };
+    const g = firstMismatch(&a, &skip).?;
+    try std.testing.expectEqual(@as(u64, 1), g.tick);
+    try std.testing.expectEqual(@as(usize, 1), g.expected.len);
+    try std.testing.expectEqual(@as(usize, 0), g.actual.len);
+}
+
+test "ordinal and class differences count" {
+    const a = [_]Record{r(0, 0, .observation, "p")};
+    const b = [_]Record{r(0, 1, .observation, "p")};
+    const c = [_]Record{r(0, 0, .input, "p")};
+    try std.testing.expectEqual(@as(u64, 0), firstMismatch(&a, &b).?.tick);
+    try std.testing.expectEqual(@as(u64, 0), firstMismatch(&a, &c).?.tick);
+}
