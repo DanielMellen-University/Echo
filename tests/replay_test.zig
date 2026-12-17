@@ -233,3 +233,21 @@ test "two fresh recordings report the same divergence as the fixture" {
     defer diverged.deinit();
     try expectFixtureMismatch(gpa, d, replay.firstMismatch(clean.items(), diverged.items()).?);
 }
+
+test "replay refuses fixtures it cannot replay" {
+    const gpa = std.testing.allocator;
+    const Case = struct { file: []const u8, err: anyerror };
+    const cases = [_]Case{
+        .{ .file = "fixtures/other-producer.echo", .err = error.SchemaMismatch },
+        .{ .file = "fixtures/minimal-closed.echo", .err = error.SchemaMismatch },
+        .{ .file = "fixtures/truncated-payload.echo", .err = error.TraceNotComplete },
+        .{ .file = "fixtures/missing-terminal.echo", .err = error.TraceNotComplete },
+        .{ .file = "fixtures/bad-checksum.echo", .err = error.TraceNotComplete },
+    };
+    for (cases) |c| {
+        var l = try loadTrace(gpa, c.file);
+        defer gpa.free(l.data);
+        defer l.trace.deinit(gpa);
+        try std.testing.expectError(c.err, replay.replay(gpa, &l.trace, .{}));
+    }
+}
