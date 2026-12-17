@@ -103,3 +103,46 @@ test "every byte fixture reads with the status, reason, and offsets of its JSON"
         }
     }
 }
+
+test "chunk tables, terminal records, and header fields match the JSON" {
+    const gpa = std.testing.allocator;
+    for (byte_fixtures) |name| {
+        var fx = try Fixture.load(gpa, name);
+        defer fx.deinit(gpa);
+        var t = try format.read(gpa, fx.data);
+        defer t.deinit(gpa);
+
+        if (fx.get("producer_id")) |v| try expectInt(name, "producer_id", int(v), t.header.?.producer_id);
+        if (fx.get("schema_id")) |v| try expectInt(name, "schema_id", int(v), t.header.?.schema_id);
+        if (fx.get("seed")) |v| try expectInt(name, "seed", int(v), t.header.?.seed);
+        if (fx.get("skipped_optional_records")) |v| try expectInt(name, "skipped_optional_records", int(v), t.tally.skipped_optional);
+
+        if (fx.get("chunks")) |chunks| {
+            try expectInt(name, "chunk count", chunks.array.items.len, t.chunks.items.len);
+            for (chunks.array.items, t.chunks.items) |want, got| {
+                try expectInt(name, "chunk offset", intField(want, "offset"), got.offset);
+                try expectInt(name, "chunk type", intField(want, "type"), @backingInt(got.chunk_type));
+                try expectInt(name, "chunk seq", intField(want, "seq"), got.sequence);
+                try expectInt(name, "chunk payload_len", intField(want, "payload_len"), got.payload_len);
+                try expectInt(name, "chunk payload_offset", intField(want, "payload_offset"), got.offset + format.layout.chunk_header_len);
+                try expectInt(name, "chunk first_tick", intField(want, "first_tick"), got.first_tick);
+                try expectInt(name, "chunk event_count", intField(want, "event_count"), got.event_count);
+                var hex: [8]u8 = undefined;
+                _ = try std.fmt.bufPrint(&hex, "{x:0>8}", .{got.crc});
+                try expectStr(name, "chunk crc32c", want.object.get("crc32c").?.string, &hex);
+            }
+        }
+
+        if (fx.get("terminal")) |want| {
+            const got = t.terminal.?;
+            try expectInt(name, "terminal chunk_count", intField(want, "chunk_count"), got.event_chunk_count);
+            try expectInt(name, "terminal event_count", intField(want, "event_count"), got.event_count);
+            try expectInt(name, "terminal input_count", intField(want, "input_count"), got.input_count);
+            try expectInt(name, "terminal observation_count", intField(want, "observation_count"), got.observation_count);
+            try expectInt(name, "terminal checkpoint_count", intField(want, "checkpoint_count"), got.checkpoint_count);
+            try expectInt(name, "terminal status", intField(want, "status"), got.status);
+            const last = t.chunks.items[t.chunks.items.len - 1];
+            try expectInt(name, "terminal final_tick", intField(want, "final_tick"), last.first_tick);
+        }
+    }
+}
