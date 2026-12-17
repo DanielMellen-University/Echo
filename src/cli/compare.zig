@@ -115,6 +115,20 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     };
     defer gpa.free(act_bytes);
 
+    if (opts.transcript_mode) {
+        var exp_rec = replay_mod.transcript.parse(gpa, exp_bytes) catch |e| {
+            try err.print("echo compare: invalid expected transcript '{s}': {s}\n", .{ opts.expected_path, @errorName(e) });
+            return exit.corrupt;
+        };
+        defer exp_rec.deinit();
+        var act_rec = replay_mod.transcript.parse(gpa, act_bytes) catch |e| {
+            try err.print("echo compare: invalid actual transcript '{s}': {s}\n", .{ opts.actual_path, @errorName(e) });
+            return exit.corrupt;
+        };
+        defer act_rec.deinit();
+        return compareRecordings(exp_rec.items(), act_rec.items(), out);
+    }
+
     var exp_trace = try format.read(gpa, exp_bytes);
     defer exp_trace.deinit(gpa);
     if (exp_trace.status != .complete) return reportBadTrace(err, "expected", opts.expected_path, &exp_trace);
