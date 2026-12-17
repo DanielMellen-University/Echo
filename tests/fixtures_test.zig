@@ -2,7 +2,8 @@
 //!
 //! This reader exists only for the fixture checks. It confirms that the
 //! checked-in bytes, checksums, and expected results agree with DESIGN.md.
-//! The format codec in E/echo-format-codec is the real implementation.
+//! The real implementation is the codec in src/format/, which
+//! tests/codec_test.zig checks against the same fixtures.
 
 const std = @import("std");
 const echo = @import("echo");
