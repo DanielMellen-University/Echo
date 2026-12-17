@@ -13,6 +13,18 @@ pub const writer = @import("format/writer.zig");
 pub const reader = @import("format/reader.zig");
 pub const index = @import("format/index.zig");
 
+pub const FileHeader = header.FileHeader;
+pub const ChunkType = chunk.ChunkType;
+pub const Class = event.Class;
+pub const Event = event.Event;
+pub const Terminal = terminal.Terminal;
+pub const Writer = writer.Writer;
+pub const Trace = reader.Trace;
+pub const Status = reader.Status;
+pub const Reason = reader.Reason;
+pub const read = reader.read;
+pub const rebuildIndex = index.rebuild;
+
 test {
     std.testing.refAllDecls(@This());
 }
