@@ -41,6 +41,8 @@ pub const Reason = enum {
     /// The terminal chunk is malformed or its counts or final tick disagree
     /// with the events that were read.
     bad_terminal,
+    /// A verified chunk whose type is neither events nor terminal.
+    unknown_chunk_type,
 };
 
 /// Running totals over the events of the verified chunks.
@@ -159,7 +161,7 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         switch (h.chunk_type) {
             .events => try readEvents(gpa, t, h, off, payload),
             .terminal => term = try checkTerminal(t, h, off, payload),
-            _ => {},
+            _ => return t.stop(.corrupt, .unknown_chunk_type, off),
         }
 
         try t.chunks.append(gpa, .{
@@ -532,4 +534,30 @@ test "a terminal payload of the wrong length is corrupt" {
     var t = try read(gpa, out.items);
     defer t.deinit(gpa);
     try std.testing.expectEqual(Reason.bad_terminal, t.reason);
+}
+
+test "unknown chunk types and sequence gaps are corrupt" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var full = try read(gpa, data);
+    defer full.deinit(gpa);
+    const c1 = full.chunks.items[1].offset;
+    {
+        const b = try patched(gpa, data, c1, 4, 7);
+        defer gpa.free(b);
+        var t = try read(gpa, b);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(Reason.unknown_chunk_type, t.reason);
+        try std.testing.expectEqual(@as(?usize, c1), t.first_bad_offset);
+    }
+    {
+        const b = try patched(gpa, data, c1, 8, 2);
+        defer gpa.free(b);
+        var t = try read(gpa, b);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(Reason.sequence_mismatch, t.reason);
+        try std.testing.expectEqual(@as(?usize, c1), t.first_bad_offset);
+        try std.testing.expectEqual(@as(usize, 2), t.events.items.len);
+    }
 }
