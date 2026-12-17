@@ -105,3 +105,61 @@ test "fromTrace skips optional events" {
     try std.testing.expectEqual(@as(usize, 2), rec.items().len);
     try std.testing.expectEqual(format.Class.checkpoint, rec.items()[1].class);
 }
+
+pub const ReplayOptions = struct {
+    /// Tick where the scheduler breaks a priority tie the other way.
+    reverse_tie_at: ?u64 = null,
+};
+
+pub const ReplayError = error{
+    /// Only a complete trace can be replayed. An incomplete or corrupt one
+    /// is reported by the reader first.
+    TraceNotComplete,
+    /// The trace was not written under job queue schema 1. Digests from
+    /// another schema are not comparable, so this is an error, not a
+    /// divergence.
+    SchemaMismatch,
+    /// More ticks or input events than the adapter can number.
+    TooLarge,
+};
+
+/// Replays a complete job queue trace on the virtual clock. The adapter
+/// starts from the header seed, takes its arrivals from the recorded input
+/// events, and runs every tick up to the trace's final tick. The run length
+/// and job count that seeded setup needs are the final tick plus one and
+/// the number of inputs, since every job arrives exactly once.
+pub fn replay(gpa: std.mem.Allocator, trace: *const format.Trace, options: ReplayOptions) !Recording {
+    if (trace.status != .complete) return error.TraceNotComplete;
+    const h = trace.header orelse return error.TraceNotComplete;
+    if (h.schema_id != jobqueue.schema_id or h.schema_version != jobqueue.schema_version) return error.SchemaMismatch;
+
+    const events = trace.events.items;
+    var inputs: u32 = 0;
+    for (events) |te| {
+        if (te.event.class == .input) inputs = std.math.add(u32, inputs, 1) catch return error.TooLarge;
+    }
+    const final_tick = trace.tally.finalTick();
+    if (final_tick >= std.math.maxInt(u32)) return error.TooLarge;
+    const ticks: u32 = @intCast(final_tick + 1);
+
+    const s = try jobqueue.setup(gpa, h.seed, ticks, inputs);
+    gpa.free(s.jobs);
+    var sim = jobqueue.Sim.init(h.seed, s.rng_state, options.reverse_tie_at);
+    defer sim.deinit(gpa);
+    var out = Recording.init(gpa);
+    errdefer out.deinit();
+    var arrivals: std.ArrayList(jobqueue.Arrival) = .empty;
+    defer arrivals.deinit(gpa);
+
+    var next: usize = 0;
+    var clock = VirtualClock.init(ticks);
+    while (clock.next()) |tick| {
+        arrivals.clearRetainingCapacity();
+        while (next < events.len and events[next].event.tick == tick) : (next += 1) {
+            const ev = events[next].event;
+            if (ev.class == .input) try arrivals.append(gpa, try jobqueue.Arrival.decode(ev.payload));
+        }
+        try sim.step(gpa, arrivals.items, &out);
+    }
+    return out;
+}
