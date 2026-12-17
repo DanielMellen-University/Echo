@@ -109,6 +109,14 @@ A reader reports one of three outcomes:
 - **Incomplete.** The file ends inside the last chunk, or after a valid chunk without a valid terminal record. The reader returns the verified prefix and marks the trace incomplete. Bytes of the unfinished tail are never trusted, and a damaged final length is treated the same way, as an unverified tail.
 - **Corrupt.** A complete chunk fails its CRC, or verified data breaks a rule: bad magic, unsupported major version, sequence gap, event spilling past its chunk, event count mismatch, unknown required record, backwards tick, repeated ordinal, terminal counts that disagree, or bytes after the terminal record. The reader reports the offset of the failing chunk or event and does not skip ahead to resynchronize.
 
+The codec in `src/format/` settles the cases the list above leaves open:
+
+- A chunk is framed when its 32 byte header, payload, CRC, and end marker are all present. The reader checks, in order: chunk magic, the 16 MiB payload limit, that the whole chunk is present, the end marker, the CRC, then the sequence. A wrong chunk magic, a missing end marker, or a chunk cut short is an unverified tail, because the length that located it cannot be trusted. A payload length over the limit is corrupt (`chunk_too_large`) and is rejected before anything is sliced.
+- The first event of an event chunk must carry the chunk's first tick (`first_tick_mismatch`). An event chunk with no events is accepted. A chunk type other than 1 or 2 is corrupt (`unknown_chunk_type`).
+- Flags and reserved fields are written as 0 and ignored on read, so a later minor version can use them. The terminal status byte is reported, not checked.
+- Errors inside an event chunk (event spill, ordering, unknown required class) report the offset of the event. Errors about a whole chunk report the chunk offset. A trailing bytes error reports the first byte after the terminal chunk, a bad header length reports offset 8, and an unsupported major reports offset 4.
+- Events of a chunk that fails are dropped, so the returned events always come from verified chunks.
+
 A chunk index can be rebuilt by scanning the verified chunks. It never includes unverified tail bytes, and repeated scans give the same index.
 
 ## Canonical state and digests
