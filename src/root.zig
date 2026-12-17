@@ -15,7 +15,7 @@ pub const replay = @import("replay.zig");
 pub const cli = @import("cli.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
 
-pub const version = "0.0.0";
+pub const version = "0.1.0";
 pub const format_major = format.layout.format_major;
 pub const format_minor = format.layout.format_minor;
 
