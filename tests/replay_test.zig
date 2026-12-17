@@ -28,3 +28,10 @@ test "a fresh recording of the fixture seed matches the clean transcript" {
     defer rec.deinit();
     try expectTranscript(gpa, "fixtures/replay/clean.transcript", rec);
 }
+
+test "a fresh recording with the tie reversed matches the diverged transcript" {
+    const gpa = std.testing.allocator;
+    var rec = try replay.record(gpa, .{ .seed = seed, .ticks = ticks, .jobs = jobs, .reverse_tie_at = 6 });
+    defer rec.deinit();
+    try expectTranscript(gpa, "fixtures/replay/diverged.transcript", rec);
+}
