@@ -156,3 +156,69 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
 
     return compareRecordings(exp_rec.items(), act_rec.items(), out);
 }
+
+test "parseOptions handles trace and transcript modes" {
+    const o1 = parseOptions(&.{ "a.echo", "b.echo" });
+    try std.testing.expectEqualStrings("a.echo", o1.ok.expected_path);
+    try std.testing.expectEqualStrings("b.echo", o1.ok.actual_path);
+    try std.testing.expect(!o1.ok.transcript_mode);
+
+    const o2 = parseOptions(&.{ "--transcript", "a.txt", "b.txt" });
+    try std.testing.expect(o2.ok.transcript_mode);
+
+    try std.testing.expect(parseOptions(&.{"--help"}) == .help);
+    try std.testing.expect(parseOptions(&.{"only_one"}) == .err);
+    try std.testing.expect(parseOptions(&.{ "a", "b", "c" }) == .err);
+}
+
+test "run compares matching traces, diverged traces, and rejects schema mismatch" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var clean = try replay_mod.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer clean.deinit();
+    const clean_bytes = try replay_mod.encode(gpa, clean, 6);
+    defer gpa.free(clean_bytes);
+
+    var div = try replay_mod.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8, .reverse_tie_at = 6 });
+    defer div.deinit();
+    const div_bytes = try replay_mod.encode(gpa, div, 6);
+    defer gpa.free(div_bytes);
+
+    var other_w = try format.Writer.init(gpa, .{ .header = .{ .schema_id = 2, .schema_version = 1 } });
+    defer other_w.deinit();
+    const other_bytes = try other_w.finish();
+    defer gpa.free(other_bytes);
+
+    const p_clean = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/clean.echo", .{tmp.sub_path});
+    defer gpa.free(p_clean);
+    const p_div = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/div.echo", .{tmp.sub_path});
+    defer gpa.free(p_div);
+    const p_other = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/other.echo", .{tmp.sub_path});
+    defer gpa.free(p_other);
+
+    try fs.writeAll(io, p_clean, clean_bytes);
+    try fs.writeAll(io, p_div, div_bytes);
+    try fs.writeAll(io, p_other, other_bytes);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const c_same = try run(gpa, io, &.{ p_clean, p_clean }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_same);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "result: match\n") != null);
+
+    out_buf.clearRetainingCapacity();
+    const c_div = try run(gpa, io, &.{ p_clean, p_div }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.mismatch, c_div);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "first_mismatch_tick: 6\n") != null);
+
+    err_buf.clearRetainingCapacity();
+    const c_schema = try run(gpa, io, &.{ p_clean, p_other }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.corrupt, c_schema);
+    try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "schema mismatch") != null);
+}
