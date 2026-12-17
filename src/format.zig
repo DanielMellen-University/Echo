@@ -8,6 +8,7 @@ pub const layout = @import("format/layout.zig");
 pub const header = @import("format/header.zig");
 pub const chunk = @import("format/chunk.zig");
 pub const event = @import("format/event.zig");
+pub const terminal = @import("format/terminal.zig");
 
 test {
     std.testing.refAllDecls(@This());
