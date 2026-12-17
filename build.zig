@@ -49,4 +49,17 @@ pub fn build(b: *std.Build) void {
     const run_fixture_tests = b.addRunArtifact(fixture_tests);
     run_fixture_tests.setCwd(b.path("."));
     test_step.dependOn(&run_fixture_tests.step);
+
+    const codec_mod = b.createModule(.{
+        .root_source_file = b.path("tests/codec_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "echo", .module = mod },
+        },
+    });
+    const codec_tests = b.addTest(.{ .root_module = codec_mod });
+    const run_codec_tests = b.addRunArtifact(codec_tests);
+    run_codec_tests.setCwd(b.path("."));
+    test_step.dependOn(&run_codec_tests.step);
 }
