@@ -15,6 +15,7 @@ pub const VirtualClock = clock.VirtualClock;
 pub const Mismatch = compare.Mismatch;
 pub const firstMismatch = compare.firstMismatch;
 pub const record = run.record;
+pub const encode = run.encode;
 
 test {
     std.testing.refAllDecls(@This());

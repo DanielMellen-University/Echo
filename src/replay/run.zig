@@ -46,3 +46,32 @@ test "record emits a checkpoint every tick" {
     try std.testing.expectEqual(@as(usize, 12), checkpoints);
     try std.testing.expectEqual(@as(u64, 11), rec.items()[rec.items().len - 1].tick);
 }
+
+/// Encodes a recording as a complete trace with the job queue header.
+/// The caller owns the bytes.
+pub fn encode(gpa: std.mem.Allocator, rec: Recording, seed: u64) ![]u8 {
+    var w = try format.Writer.init(gpa, .{ .header = .{
+        .producer_id = jobqueue.producer_id,
+        .schema_id = jobqueue.schema_id,
+        .schema_version = jobqueue.schema_version,
+        .seed = seed,
+    } });
+    defer w.deinit();
+    for (rec.items()) |r| {
+        try w.append(.{ .class = r.class, .tick = r.tick, .ordinal = r.ordinal, .payload = r.payload });
+    }
+    return w.finish();
+}
+
+test "an encoded recording reads back complete" {
+    const gpa = std.testing.allocator;
+    var rec = try record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer rec.deinit();
+    const data = try encode(gpa, rec, 6);
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(format.Status.complete, t.status);
+    try std.testing.expectEqual(rec.items().len, t.events.items.len);
+    try std.testing.expectEqual(@as(u64, 6), t.header.?.seed);
+}
