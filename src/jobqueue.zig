@@ -86,3 +86,47 @@ test "observation payloads match the seeded transcript" {
     const finish = Observation{ .kind = .finish, .priority = 1, .job_id = 7 };
     try std.testing.expectEqualSlices(u8, &.{ 2, 1, 0, 0, 7, 0, 0, 0 }, &finish.encode());
 }
+
+pub const Job = struct {
+    id: u32,
+    arrival: u64,
+    service: u8,
+    priority: u8,
+
+    pub fn arrivalInput(self: Job) Arrival {
+        return .{ .job_id = self.id, .priority = self.priority, .service = self.service, .tick = self.arrival };
+    }
+};
+
+pub const Setup = struct {
+    /// Jobs in job id order. The caller owns the slice.
+    jobs: []Job,
+    /// Generator state after every job was drawn.
+    rng_state: u64,
+};
+
+/// Draws the jobs from SplitMix64 in job id order: an arrival tick in
+/// [0, ticks), a service time in [1, 5], and a priority in [0, 2].
+pub fn setup(gpa: std.mem.Allocator, seed: u64, ticks: u32, jobs: u32) error{ OutOfMemory, NoTicks }!Setup {
+    if (ticks == 0) return error.NoTicks;
+    const out = try gpa.alloc(Job, jobs);
+    var rng = SplitMix64.init(seed);
+    for (out, 0..) |*job, i| {
+        const arrival = rng.bounded(ticks);
+        const service = rng.bounded(5) + 1;
+        const priority = rng.bounded(3);
+        job.* = .{ .id = @intCast(i), .arrival = arrival, .service = @intCast(service), .priority = @intCast(priority) };
+    }
+    return .{ .jobs = out, .rng_state = rng.state };
+}
+
+test "setup draws the fixture jobs for seed 6" {
+    const gpa = std.testing.allocator;
+    const s = try setup(gpa, 6, 12, 8);
+    defer gpa.free(s.jobs);
+    try std.testing.expectEqual(@as(usize, 8), s.jobs.len);
+    try std.testing.expectEqual(Job{ .id = 0, .arrival = 0, .service = 2, .priority = 2 }, s.jobs[0]);
+    try std.testing.expectEqual(Job{ .id = 3, .arrival = 1, .service = 2, .priority = 0 }, s.jobs[3]);
+    try std.testing.expectEqual(@as(u64, 0x6526b0e96899febb), s.rng_state);
+    try std.testing.expectError(error.NoTicks, setup(gpa, 6, 0, 8));
+}
