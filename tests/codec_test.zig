@@ -171,3 +171,37 @@ test "decoded events match the JSON event lists" {
         }
     }
 }
+
+/// Writes the decoded events of a trace again, closing chunks where the
+/// original closed them.
+fn reencode(gpa: std.mem.Allocator, t: format.Trace) ![]u8 {
+    var w = try format.Writer.init(gpa, .{ .header = t.header.? });
+    defer w.deinit();
+    var current: ?u32 = null;
+    for (t.events.items) |e| {
+        if (current != null and current.? != e.chunk) try w.endChunk();
+        current = e.chunk;
+        try w.append(e.event);
+    }
+    return w.finish();
+}
+
+test "encoding the decoded events of the valid fixtures reproduces their bytes" {
+    const gpa = std.testing.allocator;
+    var checked: usize = 0;
+    for (byte_fixtures) |name| {
+        var fx = try Fixture.load(gpa, name);
+        defer fx.deinit(gpa);
+        var t = try format.read(gpa, fx.data);
+        defer t.deinit(gpa);
+        if (t.status != .complete) continue;
+        const again = try reencode(gpa, t);
+        defer gpa.free(again);
+        std.testing.expectEqualSlices(u8, fx.data, again) catch |e| {
+            std.debug.print("{s}: re-encoded bytes differ\n", .{name});
+            return e;
+        };
+        checked += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 4), checked);
+}
