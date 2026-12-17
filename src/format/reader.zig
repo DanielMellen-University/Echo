@@ -1,0 +1,275 @@
+//! Reads a trace from memory and classifies it as complete, incomplete, or
+//! corrupt, following the reader rules in DESIGN.md. The reader never skips
+//! ahead to resynchronize: it stops at the first problem and keeps the
+//! verified prefix.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const bytes = @import("bytes.zig");
+const layout = @import("layout.zig");
+const chunk = @import("chunk.zig");
+const event = @import("event.zig");
+const FileHeader = @import("header.zig").FileHeader;
+const Terminal = @import("terminal.zig").Terminal;
+
+pub const Status = enum { complete, incomplete, corrupt };
+
+pub const Reason = enum {
+    none,
+    short_file_header,
+    bad_magic,
+    unsupported_major,
+    /// The file ends inside a chunk, or the last chunk's framing does not hold.
+    unverified_tail,
+    /// The file ends on a chunk boundary without a terminal record.
+    missing_terminal,
+    bad_checksum,
+    trailing_bytes,
+    chunk_too_large,
+    sequence_mismatch,
+};
+
+/// One verified chunk.
+pub const ChunkInfo = struct {
+    sequence: u32,
+    offset: usize,
+    chunk_type: chunk.ChunkType,
+    payload_len: u32,
+    first_tick: u64,
+    event_count: u32,
+    crc: u32,
+};
+
+pub const Trace = struct {
+    status: Status = .complete,
+    reason: Reason = .none,
+    /// Offset of the failing chunk or event, or of the first byte that is
+    /// not part of the trace.
+    first_bad_offset: ?usize = null,
+    header: ?FileHeader = null,
+    header_len: usize = 0,
+    /// Verified chunks in file order, the terminal chunk included.
+    chunks: std.ArrayList(ChunkInfo) = .empty,
+    terminal: ?Terminal = null,
+    /// End of the last verified chunk.
+    verified_end_offset: usize = 0,
+
+    pub fn deinit(self: *Trace, gpa: Allocator) void {
+        self.chunks.deinit(gpa);
+        self.* = undefined;
+    }
+
+    fn stop(self: *Trace, status: Status, reason: Reason, offset: usize) error{Stop} {
+        self.status = status;
+        self.reason = reason;
+        self.first_bad_offset = offset;
+        return error.Stop;
+    }
+};
+
+/// Reads data as an Echo trace. Event payloads in the result borrow from
+/// data. Only running out of memory is an error; every problem with the
+/// bytes is reported in the returned trace.
+pub fn read(gpa: Allocator, data: []const u8) Allocator.Error!Trace {
+    var t = Trace{};
+    errdefer t.deinit(gpa);
+    scan(gpa, data, &t) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Stop => {},
+    };
+    return t;
+}
+
+fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!void {
+    const decoded = FileHeader.decode(data) catch |e| return switch (e) {
+        error.ShortFileHeader => t.stop(.corrupt, .short_file_header, 0),
+        error.BadMagic => t.stop(.corrupt, .bad_magic, 0),
+        error.UnsupportedMajor => t.stop(.corrupt, .unsupported_major, 4),
+        error.BadHeaderLength => t.stop(.corrupt, .short_file_header, 8),
+    };
+    t.header = decoded.header;
+    t.header_len = decoded.len;
+
+    var off: usize = decoded.len;
+    t.verified_end_offset = off;
+    while (true) {
+        if (off == data.len) return t.stop(.incomplete, .missing_terminal, off);
+        if (data.len - off < layout.chunk_header_len) return t.stop(.incomplete, .unverified_tail, off);
+        const header_bytes = data[off..][0..layout.chunk_header_len];
+        const h = chunk.ChunkHeader.decode(header_bytes) catch return t.stop(.incomplete, .unverified_tail, off);
+        if (h.payload_len > layout.max_chunk_payload) return t.stop(.corrupt, .chunk_too_large, off);
+        if (data.len - off < layout.chunk_overhead + @as(usize, h.payload_len)) return t.stop(.incomplete, .unverified_tail, off);
+        const payload_start = off + layout.chunk_header_len;
+        const payload_end = payload_start + h.payload_len;
+        const payload = data[payload_start..payload_end];
+        // A missing end marker means the length or the tail cannot be trusted,
+        // so it is checked before the CRC. Only a chunk with its end marker in
+        // place can be called corrupt by its checksum.
+        if (!std.mem.eql(u8, data[payload_end + 4 ..][0..4], layout.end_marker)) return t.stop(.incomplete, .unverified_tail, off);
+        const crc = bytes.readU32(data, payload_end);
+        if (crc != chunk.checksum(header_bytes, payload)) return t.stop(.corrupt, .bad_checksum, off);
+        if (h.sequence != t.chunks.items.len) return t.stop(.corrupt, .sequence_mismatch, off);
+
+        try t.chunks.append(gpa, .{
+            .sequence = h.sequence,
+            .offset = off,
+            .chunk_type = h.chunk_type,
+            .payload_len = h.payload_len,
+            .first_tick = h.first_tick,
+            .event_count = h.event_count,
+            .crc = crc,
+        });
+        const next = payload_end + layout.chunk_trailer_len;
+        t.verified_end_offset = next;
+        if (h.chunk_type == .terminal) {
+            t.terminal = Terminal.decode(payload) catch null;
+            if (next != data.len) return t.stop(.corrupt, .trailing_bytes, next);
+            t.status = .complete;
+            return;
+        }
+        off = next;
+    }
+}
+
+const writer = @import("writer.zig");
+
+/// A small trace: two event chunks and the terminal chunk.
+fn sample(gpa: Allocator) ![]u8 {
+    var w = try writer.Writer.init(gpa, .{ .header = .{ .producer_id = 1, .schema_id = 1, .seed = 6 } });
+    defer w.deinit();
+    try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "arrive" });
+    try w.append(.{ .class = .checkpoint, .tick = 0, .ordinal = 1, .payload = "digest0" });
+    try w.endChunk();
+    try w.append(.{ .class = .observation, .tick = 1, .ordinal = 0, .payload = "start" });
+    try w.append(.{ .class = .checkpoint, .tick = 1, .ordinal = 1, .payload = "digest1" });
+    return w.finish();
+}
+
+test "a written trace reads back complete" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var t = try read(gpa, data);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Status.complete, t.status);
+    try std.testing.expectEqual(@as(usize, 3), t.chunks.items.len);
+    try std.testing.expectEqual(data.len, t.verified_end_offset);
+    try std.testing.expectEqual(@as(u64, 6), t.header.?.seed);
+}
+
+test "header problems are corrupt with their offsets" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    const Case = struct { mutate: *const fn ([]u8) void, reason: Reason, offset: usize };
+    const cases = [_]Case{
+        .{ .mutate = struct {
+            fn f(b: []u8) void {
+                b[0] = 'X';
+            }
+        }.f, .reason = .bad_magic, .offset = 0 },
+        .{ .mutate = struct {
+            fn f(b: []u8) void {
+                bytes.writeU16(b, 4, 2);
+            }
+        }.f, .reason = .unsupported_major, .offset = 4 },
+        .{ .mutate = struct {
+            fn f(b: []u8) void {
+                bytes.writeU16(b, 8, 12);
+            }
+        }.f, .reason = .short_file_header, .offset = 8 },
+    };
+    for (cases) |c| {
+        const b = try gpa.dupe(u8, data);
+        defer gpa.free(b);
+        c.mutate(b);
+        var t = try read(gpa, b);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(Status.corrupt, t.status);
+        try std.testing.expectEqual(c.reason, t.reason);
+        try std.testing.expectEqual(@as(?usize, c.offset), t.first_bad_offset);
+    }
+    var t = try read(gpa, data[0..35]);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Reason.short_file_header, t.reason);
+    try std.testing.expectEqual(@as(?usize, 0), t.first_bad_offset);
+}
+
+test "a cut tail is incomplete and keeps the verified prefix" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var full = try read(gpa, data);
+    defer full.deinit(gpa);
+    const second = full.chunks.items[1].offset;
+    // Cut inside the header, payload, CRC, and end marker of the second chunk.
+    const third = full.chunks.items[2].offset;
+    for ([_]usize{ second + 10, second + 40, third - 6, third - 2 }) |cut| {
+        var t = try read(gpa, data[0..cut]);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(Status.incomplete, t.status);
+        try std.testing.expectEqual(Reason.unverified_tail, t.reason);
+        try std.testing.expectEqual(@as(?usize, second), t.first_bad_offset);
+        try std.testing.expectEqual(@as(usize, 1), t.chunks.items.len);
+        try std.testing.expectEqual(second, t.verified_end_offset);
+    }
+    var t = try read(gpa, data[0..third]);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Reason.missing_terminal, t.reason);
+    try std.testing.expectEqual(@as(?usize, third), t.first_bad_offset);
+}
+
+test "a flipped payload byte in a complete chunk is a bad checksum" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    const b = try gpa.dupe(u8, data);
+    defer gpa.free(b);
+    b[layout.file_header_len + layout.chunk_header_len + 30] ^= 0x01;
+    var t = try read(gpa, b);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Status.corrupt, t.status);
+    try std.testing.expectEqual(Reason.bad_checksum, t.reason);
+    try std.testing.expectEqual(@as(?usize, layout.file_header_len), t.first_bad_offset);
+    try std.testing.expectEqual(@as(usize, 0), t.chunks.items.len);
+}
+
+test "a damaged final length is an unverified tail, not a bad checksum" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    const b = try gpa.dupe(u8, data);
+    defer gpa.free(b);
+    const last = data.len - layout.chunk_overhead - layout.terminal_payload_len;
+    bytes.writeU32(b, last + 12, layout.terminal_payload_len - 4);
+    var t = try read(gpa, b);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Status.incomplete, t.status);
+    try std.testing.expectEqual(Reason.unverified_tail, t.reason);
+    try std.testing.expectEqual(@as(?usize, last), t.first_bad_offset);
+}
+
+test "oversized chunks are rejected before reading the payload" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    const b = try gpa.dupe(u8, data);
+    defer gpa.free(b);
+    bytes.writeU32(b, layout.file_header_len + 12, layout.max_chunk_payload + 1);
+    var t = try read(gpa, b);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Reason.chunk_too_large, t.reason);
+}
+
+test "trailing bytes after the terminal record are corrupt" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    const b = try std.mem.concat(gpa, u8, &.{ data, "xyz" });
+    defer gpa.free(b);
+    var t = try read(gpa, b);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(Status.corrupt, t.status);
+    try std.testing.expectEqual(Reason.trailing_bytes, t.reason);
+    try std.testing.expectEqual(@as(?usize, data.len), t.first_bad_offset);
+}
