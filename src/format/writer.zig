@@ -12,6 +12,12 @@ pub const Error = error{
     OutOfMemory,
     /// The event payload cannot be described by a u32 length.
     EventTooLarge,
+    /// The tick is lower than the previous event's tick.
+    BackwardsTick,
+    /// Same tick as the previous event, ordinal not higher.
+    DuplicateOrdinal,
+    /// An extension class without the optional flag. Readers would reject it.
+    UnknownRequiredClass,
     /// finish() was already called.
     Finished,
     /// More chunks than the u32 sequence can number.
@@ -28,6 +34,7 @@ pub const Writer = struct {
     sequence: u32 = 0,
     totals: Terminal = .{},
     final_tick: u64 = 0,
+    last: ?struct { tick: u64, ordinal: u32 } = null,
     finished: bool = false,
 
     /// Starts a trace and writes its file header.
@@ -46,10 +53,16 @@ pub const Writer = struct {
     /// Adds an event to the current chunk.
     pub fn append(self: *Writer, ev: event.Event) Error!void {
         if (self.finished) return error.Finished;
+        if (!ev.class.isKnown() and !ev.isOptional()) return error.UnknownRequiredClass;
+        if (self.last) |last| {
+            if (ev.tick < last.tick) return error.BackwardsTick;
+            if (ev.tick == last.tick and ev.ordinal <= last.ordinal) return error.DuplicateOrdinal;
+        }
         if (self.pending_count == 0) self.pending_first_tick = ev.tick;
         try event.append(self.gpa, &self.pending, ev);
         self.pending_count += 1;
         self.final_tick = ev.tick;
+        self.last = .{ .tick = ev.tick, .ordinal = ev.ordinal };
         self.totals.event_count += 1;
         switch (ev.class) {
             .input => self.totals.input_count += 1,
@@ -125,7 +138,6 @@ test "events go into numbered chunks and the terminal counts them" {
     const trace = try w.finish();
     defer gpa.free(trace);
 
-    const bytes = @import("bytes.zig");
     var off: usize = layout.file_header_len;
     const want_types = [_]chunk.ChunkType{ .events, .events, .terminal };
     const want_ticks = [_]u64{ 0, 3, 4 };
@@ -139,5 +151,28 @@ test "events go into numbered chunks and the terminal counts them" {
     try std.testing.expectEqual(trace.len, off);
     const t = try Terminal.decode(trace[trace.len - 8 - 44 ..][0..44]);
     try std.testing.expectEqual(Terminal{ .event_chunk_count = 2, .event_count = 4, .input_count = 1, .observation_count = 1, .checkpoint_count = 1 }, t);
-    _ = bytes;
+}
+
+test "append enforces (tick, ordinal) order across chunks" {
+    const gpa = std.testing.allocator;
+    var w = try Writer.init(gpa, .{});
+    defer w.deinit();
+    try w.append(.{ .class = .input, .tick = 2, .ordinal = 1 });
+    try w.endChunk();
+    try std.testing.expectError(error.DuplicateOrdinal, w.append(.{ .class = .input, .tick = 2, .ordinal = 1 }));
+    try std.testing.expectError(error.DuplicateOrdinal, w.append(.{ .class = .input, .tick = 2, .ordinal = 0 }));
+    try std.testing.expectError(error.BackwardsTick, w.append(.{ .class = .input, .tick = 1, .ordinal = 9 }));
+    // Ordinals need not be dense, and a new tick may start at any ordinal.
+    try w.append(.{ .class = .input, .tick = 2, .ordinal = 5 });
+    try w.append(.{ .class = .input, .tick = 3, .ordinal = 0 });
+}
+
+test "append rejects unknown classes unless they are optional" {
+    const gpa = std.testing.allocator;
+    var w = try Writer.init(gpa, .{});
+    defer w.deinit();
+    try std.testing.expectError(error.UnknownRequiredClass, w.append(.{ .class = @fromBackingInt(@intCast(0x41)), .tick = 0, .ordinal = 0 }));
+    try w.append(.{ .class = @fromBackingInt(@intCast(0x41)), .flags = event.flag_optional, .tick = 0, .ordinal = 0 });
+    // A rejected event leaves no trace in the totals.
+    try std.testing.expectEqual(@as(u64, 1), w.totals.event_count);
 }
