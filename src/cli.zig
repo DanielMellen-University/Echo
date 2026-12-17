@@ -1,0 +1,126 @@
+//! Command-line interface for recording, inspecting, replaying, and comparing
+//! Echo traces.
+
+const std = @import("std");
+const Io = std.Io;
+const format = @import("format.zig");
+
+pub const exit = @import("cli/exit.zig");
+pub const args = @import("cli/args.zig");
+pub const fs = @import("cli/fs.zig");
+pub const output = @import("cli/output.zig");
+pub const record = @import("cli/record.zig");
+pub const inspect = @import("cli/inspect.zig");
+pub const replay = @import("cli/replay.zig");
+pub const compare = @import("cli/compare.zig");
+
+pub const usage =
+    \\Echo, a trace recorder, inspector, and deterministic replay tool.
+    \\
+    \\Usage: echo <command> [options]
+    \\
+    \\Commands:
+    \\  record    Record a seeded job queue run as a trace file
+    \\  inspect   Classify a trace file and print its summary or chunk index
+    \\  replay    Replay a trace on the virtual clock and verify checkpoints
+    \\  compare   Compare two traces or canonical transcripts for divergence
+    \\  version   Print the Echo version and the trace format version
+    \\  help      Print this help or help for a command
+    \\
+    \\Exit codes:
+    \\  0  Success or runs match
+    \\  1  Divergence or mismatch detected
+    \\  2  Usage or argument error
+    \\  3  Incomplete trace
+    \\  4  Corrupt trace, schema mismatch, or invalid transcript
+    \\  5  I/O error
+    \\
+    \\Run 'echo help <command>' or 'echo <command> --help' for command options.
+    \\
+;
+
+pub fn printCommandHelp(cmd: []const u8, out: anytype, err: anytype) !u8 {
+    if (std.mem.eql(u8, cmd, "record")) {
+        try out.writeAll(record.usage);
+        return exit.ok;
+    } else if (std.mem.eql(u8, cmd, "inspect")) {
+        try out.writeAll(inspect.usage);
+        return exit.ok;
+    } else if (std.mem.eql(u8, cmd, "replay")) {
+        try out.writeAll(replay.usage);
+        return exit.ok;
+    } else if (std.mem.eql(u8, cmd, "compare")) {
+        try out.writeAll(compare.usage);
+        return exit.ok;
+    }
+    try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
+    return exit.usage;
+}
+
+pub fn run(
+    gpa: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    version_str: []const u8,
+    out: anytype,
+    err: anytype,
+) !u8 {
+    const cmd: []const u8 = if (argv.len > 1) argv[1] else "help";
+    const rest: []const []const u8 = if (argv.len > 2) argv[2..] else &.{};
+
+    if (std.mem.eql(u8, cmd, "version") or std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-V")) {
+        try out.print("echo {s} (trace format {d}.{d})\n", .{
+            version_str,
+            format.layout.format_major,
+            format.layout.format_minor,
+        });
+        return exit.ok;
+    }
+    if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
+        if (rest.len > 0) return printCommandHelp(rest[0], out, err);
+        try out.writeAll(usage);
+        return exit.ok;
+    }
+    if (std.mem.eql(u8, cmd, "record")) {
+        return record.run(gpa, io, rest, out, err);
+    }
+    if (std.mem.eql(u8, cmd, "inspect")) {
+        return inspect.run(gpa, io, rest, out, err);
+    }
+    if (std.mem.eql(u8, cmd, "replay")) {
+        return replay.run(gpa, io, rest, out, err);
+    }
+    if (std.mem.eql(u8, cmd, "compare")) {
+        return compare.run(gpa, io, rest, out, err);
+    }
+
+    try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
+    return exit.usage;
+}
+
+test "dispatcher handles version, help, subcommand help, and unknown command" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const c_ver = try run(gpa, io, &.{ "echo", "version" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_ver);
+    try std.testing.expectEqualStrings("echo 0.1.0 (trace format 1.0)\n", out_buf.written());
+
+    out_buf.clearRetainingCapacity();
+    const c_help = try run(gpa, io, &.{ "echo", "help", "record" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_help);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo record") != null);
+
+    err_buf.clearRetainingCapacity();
+    const c_bad = try run(gpa, io, &.{ "echo", "bogus" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.usage, c_bad);
+    try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "unknown command 'bogus'") != null);
+}
+
+test {
+    std.testing.refAllDecls(@This());
+}

@@ -75,4 +75,18 @@ pub fn build(b: *std.Build) void {
     const run_replay_tests = b.addRunArtifact(replay_tests);
     run_replay_tests.setCwd(b.path("."));
     test_step.dependOn(&run_replay_tests.step);
+
+    const cli_mod = b.createModule(.{
+        .root_source_file = b.path("tests/cli_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "echo", .module = mod },
+        },
+    });
+    const cli_tests = b.addTest(.{ .root_module = cli_mod });
+    const run_cli_tests = b.addRunArtifact(cli_tests);
+    run_cli_tests.setCwd(b.path("."));
+    run_cli_tests.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&run_cli_tests.step);
 }
