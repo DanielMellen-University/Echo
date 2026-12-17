@@ -4,6 +4,7 @@
 const std = @import("std");
 const bytes = @import("bytes.zig");
 const layout = @import("layout.zig");
+const crc32c = @import("../crc32c.zig");
 
 pub const ChunkType = enum(u16) {
     events = 1,
@@ -48,6 +49,24 @@ pub const ChunkHeader = struct {
     }
 };
 
+/// The CRC stored after a chunk: CRC-32C over the header bytes and payload.
+pub fn checksum(header_bytes: *const [layout.chunk_header_len]u8, payload: []const u8) u32 {
+    return crc32c.checksumParts(&.{ header_bytes, payload });
+}
+
+/// Appends one framed chunk to out. The header's payload length must match.
+pub fn append(gpa: std.mem.Allocator, out: *std.ArrayList(u8), header: ChunkHeader, payload: []const u8) std.mem.Allocator.Error!void {
+    std.debug.assert(header.payload_len == payload.len);
+    const hb = header.encode();
+    var crc: [4]u8 = undefined;
+    bytes.writeU32(&crc, 0, checksum(&hb, payload));
+    try out.ensureUnusedCapacity(gpa, layout.chunk_overhead + payload.len);
+    out.appendSliceAssumeCapacity(&hb);
+    out.appendSliceAssumeCapacity(payload);
+    out.appendSliceAssumeCapacity(&crc);
+    out.appendSliceAssumeCapacity(layout.end_marker);
+}
+
 test "encode lays out the terminal chunk header of the minimal fixture" {
     const h = ChunkHeader{ .chunk_type = .terminal, .sequence = 0, .payload_len = 44, .first_tick = 0, .event_count = 0 };
     const b = h.encode();
@@ -64,4 +83,16 @@ test "decode rejects a bad chunk magic" {
     var b = (ChunkHeader{ .chunk_type = .events, .sequence = 0, .payload_len = 0, .first_tick = 0, .event_count = 0 }).encode();
     b[0] = 'X';
     try std.testing.expectError(error.BadChunkMagic, ChunkHeader.decode(&b));
+}
+
+test "append frames the minimal fixture terminal chunk" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const payload: [44]u8 = @splat(0);
+    try append(gpa, &out, .{ .chunk_type = .terminal, .sequence = 0, .payload_len = 44, .first_tick = 0, .event_count = 0 }, &payload);
+    try std.testing.expectEqual(@as(usize, 84), out.items.len);
+    // CRC 0x044aeb9d from fixtures/minimal-closed.json, then the end marker.
+    try std.testing.expectEqualSlices(u8, &.{ 0x9d, 0xeb, 0x4a, 0x04 }, out.items[76..80]);
+    try std.testing.expectEqualSlices(u8, "EHCE", out.items[80..84]);
 }
