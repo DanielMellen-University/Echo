@@ -121,17 +121,40 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     };
     defer verdict.deinit();
 
+    const transcript_to_stdout = if (opts.transcript_path) |tp| std.mem.eql(u8, tp, "-") else false;
+    if (opts.transcript_path) |tp| {
+        const text = try replay_mod.transcript.render(gpa, verdict.replayed.items());
+        defer gpa.free(text);
+        if (transcript_to_stdout) {
+            try out.writeAll(text);
+        } else {
+            fs.writeAll(io, tp, text) catch |e| {
+                try err.print("echo replay: cannot write transcript '{s}': {s}\n", .{ tp, @errorName(e) });
+                return exit.io_error;
+            };
+        }
+    }
+
     if (verdict.mismatch()) |m| {
-        try output.writeMismatch(out, m);
+        if (transcript_to_stdout) {
+            try output.writeMismatch(err, m);
+        } else {
+            try output.writeMismatch(out, m);
+        }
         return exit.mismatch;
     }
 
-    const h = trace.header.?;
-    try out.writeAll("result: match\n");
-    try out.print("seed: {d}\n", .{h.seed});
-    try out.print("ticks: {d}\n", .{trace.tally.finalTick() + 1});
-    try out.print("records: {d}\n", .{verdict.replayed.items().len});
-    try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(verdict.replayed.items()));
+    if (!transcript_to_stdout) {
+        const h = trace.header.?;
+        try out.writeAll("result: match\n");
+        try out.print("seed: {d}\n", .{h.seed});
+        try out.print("ticks: {d}\n", .{trace.tally.finalTick() + 1});
+        try out.print("records: {d}\n", .{verdict.replayed.items().len});
+        try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(verdict.replayed.items()));
+        if (opts.transcript_path) |tp| {
+            try out.print("transcript: {s}\n", .{tp});
+        }
+    }
     return exit.ok;
 }
 
@@ -175,4 +198,37 @@ test "run verifies clean trace and reports tick-6 divergence" {
     const c_div = try run(gpa, io, &.{ path, "--reverse-tie-at", "6" }, &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.mismatch, c_div);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "first_mismatch_tick: 6\n") != null);
+}
+
+test "run writes transcript to file or stdout" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var rec = try replay_mod.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer rec.deinit();
+    const encoded = try replay_mod.encode(gpa, rec, 6);
+    defer gpa.free(encoded);
+
+    const trace_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/clean.echo", .{tmp.sub_path});
+    defer gpa.free(trace_path);
+    const trans_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/out.transcript", .{tmp.sub_path});
+    defer gpa.free(trans_path);
+    try fs.writeAll(io, trace_path, encoded);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const c_file = try run(gpa, io, &.{ trace_path, "--transcript", trans_path }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_file);
+    const file_text = try fs.readAll(gpa, io, trans_path);
+    defer gpa.free(file_text);
+
+    out_buf.clearRetainingCapacity();
+    const c_stdout = try run(gpa, io, &.{ trace_path, "--transcript", "-" }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_stdout);
+    try std.testing.expectEqualStrings(file_text, out_buf.written());
 }
