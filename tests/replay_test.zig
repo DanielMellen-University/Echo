@@ -146,3 +146,65 @@ test "optional records do not change the replay" {
     try std.testing.expect(v.mismatch() == null);
     try expectTranscript(gpa, "fixtures/replay/clean.transcript", v.recorded);
 }
+
+const Divergence = struct {
+    parsed: std.json.Parsed(std.json.Value),
+
+    fn load(gpa: std.mem.Allocator) !Divergence {
+        const text = try readFile(gpa, "fixtures/replay/divergence.json");
+        defer gpa.free(text);
+        return .{ .parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{}) };
+    }
+
+    fn deinit(self: *Divergence) void {
+        self.parsed.deinit();
+    }
+
+    fn str(self: Divergence, key: []const u8) []const u8 {
+        return self.parsed.value.object.get(key).?.string;
+    }
+
+    fn records(self: Divergence, key: []const u8) []const std.json.Value {
+        return self.parsed.value.object.get(key).?.array.items;
+    }
+};
+
+fn expectRecords(gpa: std.mem.Allocator, want: []const std.json.Value, got: []const replay.Record) !void {
+    try std.testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| {
+        try std.testing.expectEqualStrings(w.object.get("cls").?.string, replay.transcript.className(g.class).?);
+        try std.testing.expectEqual(w.object.get("ordinal").?.integer, @as(i64, g.ordinal));
+        const hex = try hexAlloc(gpa, g.payload);
+        defer gpa.free(hex);
+        try std.testing.expectEqualStrings(w.object.get("payload").?.string, hex);
+    }
+}
+
+fn expectFixtureMismatch(gpa: std.mem.Allocator, d: Divergence, m: replay.Mismatch) !void {
+    try std.testing.expectEqual(@as(u64, @intCast(d.parsed.value.object.get("first_mismatch_tick").?.integer)), m.tick);
+    try std.testing.expectEqualStrings(d.str("expected_checkpoint"), &std.fmt.bytesToHex(m.expectedCheckpoint().?[0..32].*, .lower));
+    try std.testing.expectEqualStrings(d.str("actual_checkpoint"), &std.fmt.bytesToHex(m.actualCheckpoint().?[0..32].*, .lower));
+    try expectRecords(gpa, d.records("expected_records_at_tick"), m.expected);
+    try expectRecords(gpa, d.records("actual_records_at_tick"), m.actual);
+}
+
+test "the fixture transcripts first differ at tick 6 with the expected digests" {
+    const gpa = std.testing.allocator;
+    var d = try Divergence.load(gpa);
+    defer d.deinit();
+    const clean_text = try readFile(gpa, "fixtures/replay/clean.transcript");
+    defer gpa.free(clean_text);
+    const diverged_text = try readFile(gpa, "fixtures/replay/diverged.transcript");
+    defer gpa.free(diverged_text);
+    var clean = try replay.transcript.parse(gpa, clean_text);
+    defer clean.deinit();
+    var diverged = try replay.transcript.parse(gpa, diverged_text);
+    defer diverged.deinit();
+    try expectFixtureMismatch(gpa, d, replay.firstMismatch(clean.items(), diverged.items()).?);
+
+    // The runs converge: the final checkpoints are equal.
+    const a = clean.items();
+    const b = diverged.items();
+    try std.testing.expect(d.parsed.value.object.get("final_checkpoint_equal").?.bool);
+    try std.testing.expectEqualSlices(u8, a[a.len - 1].payload, b[b.len - 1].payload);
+}
