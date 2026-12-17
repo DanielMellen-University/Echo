@@ -1,0 +1,13 @@
+//! Deterministic replay of the job queue: recordings, the virtual clock,
+//! transcripts, and the first mismatch between two runs.
+
+const std = @import("std");
+
+pub const recording = @import("replay/recording.zig");
+
+pub const Record = recording.Record;
+pub const Recording = recording.Recording;
+
+test {
+    std.testing.refAllDecls(@This());
+}
