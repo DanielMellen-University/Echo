@@ -160,3 +160,52 @@ test "replay produces byte-identical transcripts across two runs on the fixture"
     try std.testing.expectEqualStrings(got1, got2);
     try std.testing.expectEqualStrings(want, r_stdout.stdout);
 }
+
+test "replay and compare reproduce the tick-6 divergence with exact digests" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const clean_path = try tmpFile(gpa, &tmp.sub_path, "clean.echo");
+    defer gpa.free(clean_path);
+    const div_path = try tmpFile(gpa, &tmp.sub_path, "diverged.echo");
+    defer gpa.free(div_path);
+    const div_trans = try tmpFile(gpa, &tmp.sub_path, "diverged.transcript");
+    defer gpa.free(div_trans);
+
+    var rec_clean = try runEcho(gpa, &.{ "record", "--out", clean_path, "--seed", "6", "--ticks", "12", "--jobs", "8" });
+    defer rec_clean.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), rec_clean.code);
+
+    var rec_div = try runEcho(gpa, &.{ "record", "--out", div_path, "--seed", "6", "--ticks", "12", "--jobs", "8", "--reverse-tie-at", "6" });
+    defer rec_div.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), rec_div.code);
+
+    const expected_cp = "expected_checkpoint: c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a\n";
+    const actual_cp = "actual_checkpoint: bcde4a024d1577e722e9c0b89b456a5ca6276fc5a30bc13ca5ae74db7d37c323\n";
+
+    var rep_div = try runEcho(gpa, &.{ "replay", clean_path, "--reverse-tie-at", "6", "--transcript", div_trans });
+    defer rep_div.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 1), rep_div.code);
+    try std.testing.expect(std.mem.indexOf(u8, rep_div.stdout, "first_mismatch_tick: 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rep_div.stdout, expected_cp) != null);
+    try std.testing.expect(std.mem.indexOf(u8, rep_div.stdout, actual_cp) != null);
+
+    const want_div = try readFile(gpa, "fixtures/replay/diverged.transcript");
+    defer gpa.free(want_div);
+    const got_div = try readFile(gpa, div_trans);
+    defer gpa.free(got_div);
+    try std.testing.expectEqualStrings(want_div, got_div);
+
+    var cmp = try runEcho(gpa, &.{ "compare", clean_path, div_path });
+    defer cmp.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 1), cmp.code);
+    try std.testing.expect(std.mem.indexOf(u8, cmp.stdout, "first_mismatch_tick: 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cmp.stdout, expected_cp) != null);
+    try std.testing.expect(std.mem.indexOf(u8, cmp.stdout, actual_cp) != null);
+
+    var cmp_same = try runEcho(gpa, &.{ "compare", "fixtures/seeded-jobqueue.echo", clean_path });
+    defer cmp_same.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), cmp_same.code);
+    try std.testing.expect(std.mem.indexOf(u8, cmp_same.stdout, "result: match\n") != null);
+}
