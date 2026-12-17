@@ -4,6 +4,7 @@
 const std = @import("std");
 
 pub const bytes = @import("format/bytes.zig");
+pub const layout = @import("format/layout.zig");
 
 test {
     std.testing.refAllDecls(@This());
