@@ -212,6 +212,16 @@ Reference: https://prng.di.unimi.it/splitmix.c
 
 The fixture seed is 6. At tick 6 the scheduler has two waiting jobs with equal priority. The diverged run picks the second one there.
 
+### Replay
+
+The replay in `src/replay/` settles the cases the rules above leave open:
+
+- Replay needs a complete trace whose header carries schema id 1 and schema version 1. An incomplete or corrupt trace, or another schema, is an error before any tick runs.
+- Setup draws the jobs from the header seed, so the generator state in the canonical state matches the recording. The run length is the final tick plus one and the job count is the number of input events, because every job arrives once. Arrivals come from the recorded input events, not from the draws.
+- The virtual clock runs every tick from 0 to the final tick, including ticks with no recorded events.
+- Verification compares the recorded events, optional ones left out, against the replay, with the recording as the expected side. The first mismatch is the lowest tick whose records differ in count, ordinal, class, or payload, or that only one run has. It reports both runs' records at that tick and the last checkpoint digest of each, if there is one.
+- Transcript lines end in a line feed. The parser also accepts a carriage return before it, so a CRLF checkout still compares equal.
+
 ## Release check
 
 Linux and Windows, on the same pinned Zig version, must produce byte identical transcripts for the checked-in trace and for a fresh recording of the fixture seed, and must report the same first mismatch at tick 6 with the same expected and actual details.

@@ -1,14 +1,17 @@
 //! Echo: record, inspect, and replay execution traces on a virtual clock.
 //!
-//! This is the scaffold. The trace format codec, replay, and CLI commands are
-//! tracked in BACKLOG.md. The wire format is specified in DESIGN.md and pinned
-//! by the files in fixtures/.
+//! The trace format codec is in format, the seeded job queue adapter in
+//! jobqueue, and deterministic replay in replay. The CLI commands are tracked
+//! in BACKLOG.md. The wire format is specified in DESIGN.md and pinned by the
+//! files in fixtures/.
 
 const std = @import("std");
 
 pub const splitmix64 = @import("splitmix64.zig");
 pub const crc32c = @import("crc32c.zig");
 pub const format = @import("format.zig");
+pub const jobqueue = @import("jobqueue.zig");
+pub const replay = @import("replay.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
 
 pub const version = "0.0.0";
@@ -20,4 +23,6 @@ test {
     _ = splitmix64;
     _ = crc32c;
     _ = format;
+    _ = jobqueue;
+    _ = replay;
 }
