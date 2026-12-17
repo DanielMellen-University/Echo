@@ -240,3 +240,56 @@ test "compare supports --transcript mode and rejects incomplete, corrupt, and sc
     defer rep_corrupt.deinit(gpa);
     try std.testing.expectEqual(@as(u8, 4), rep_corrupt.code);
 }
+
+test "DESIGN.md release check passes end to end through the CLI" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const fresh_trace = try tmpFile(gpa, &tmp.sub_path, "fresh.echo");
+    defer gpa.free(fresh_trace);
+    const fresh_trans = try tmpFile(gpa, &tmp.sub_path, "fresh.transcript");
+    defer gpa.free(fresh_trans);
+    const fixture_trans = try tmpFile(gpa, &tmp.sub_path, "fixture.transcript");
+    defer gpa.free(fixture_trans);
+    const fresh_replay_trans = try tmpFile(gpa, &tmp.sub_path, "fresh-replay.transcript");
+    defer gpa.free(fresh_replay_trans);
+    const div_trace = try tmpFile(gpa, &tmp.sub_path, "diverged.echo");
+    defer gpa.free(div_trace);
+
+    var r_rec = try runEcho(gpa, &.{ "record", "--out", fresh_trace, "--seed", "6", "--ticks", "12", "--jobs", "8", "--transcript", fresh_trans });
+    defer r_rec.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r_rec.code);
+
+    var r_fix = try runEcho(gpa, &.{ "replay", "fixtures/seeded-jobqueue.echo", "--transcript", fixture_trans });
+    defer r_fix.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r_fix.code);
+
+    var r_fresh = try runEcho(gpa, &.{ "replay", fresh_trace, "--transcript", fresh_replay_trans });
+    defer r_fresh.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r_fresh.code);
+
+    const want = try readFile(gpa, "fixtures/replay/clean.transcript");
+    defer gpa.free(want);
+    const got_fresh = try readFile(gpa, fresh_trans);
+    defer gpa.free(got_fresh);
+    const got_fix = try readFile(gpa, fixture_trans);
+    defer gpa.free(got_fix);
+    const got_replay = try readFile(gpa, fresh_replay_trans);
+    defer gpa.free(got_replay);
+
+    try std.testing.expectEqualStrings(want, got_fresh);
+    try std.testing.expectEqualStrings(want, got_fix);
+    try std.testing.expectEqualStrings(want, got_replay);
+
+    var r_div_rec = try runEcho(gpa, &.{ "record", "--out", div_trace, "--seed", "6", "--ticks", "12", "--jobs", "8", "--reverse-tie-at", "6" });
+    defer r_div_rec.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r_div_rec.code);
+
+    var r_cmp = try runEcho(gpa, &.{ "compare", fresh_trace, div_trace });
+    defer r_cmp.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 1), r_cmp.code);
+    try std.testing.expect(std.mem.indexOf(u8, r_cmp.stdout, "first_mismatch_tick: 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r_cmp.stdout, "expected_checkpoint: c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r_cmp.stdout, "actual_checkpoint: bcde4a024d1577e722e9c0b89b456a5ca6276fc5a30bc13ca5ae74db7d37c323\n") != null);
+}
