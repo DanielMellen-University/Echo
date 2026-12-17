@@ -130,3 +130,112 @@ test "setup draws the fixture jobs for seed 6" {
     try std.testing.expectEqual(@as(u64, 0x6526b0e96899febb), s.rng_state);
     try std.testing.expectError(error.NoTicks, setup(gpa, 6, 0, 8));
 }
+
+/// A waiting or running job. For the running job, service is the time left.
+pub const Slot = struct {
+    id: u32,
+    priority: u8,
+    service: u8,
+};
+
+pub const domain_tag = "echo.jobqueue.state.v1\x00";
+/// Bytes of the canonical state before the queued jobs.
+pub const canonical_fixed_len = domain_tag.len + 8 * 3 + 4 + 4 * 4;
+pub const canonical_slot_len = 8;
+pub const Digest = [std.crypto.hash.sha2.Sha256.digest_length]u8;
+
+pub const State = struct {
+    seed: u64,
+    rng_state: u64,
+    /// Virtual clock: the number of finished ticks.
+    clock: u64 = 0,
+    running: ?Slot = null,
+    /// Waiting jobs in arrival order.
+    queue: std.ArrayList(Slot) = .empty,
+    completed: u32 = 0,
+    started: u32 = 0,
+
+    pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
+        self.queue.deinit(gpa);
+        self.* = undefined;
+    }
+
+    fn fixedPart(self: State) [canonical_fixed_len]u8 {
+        var b: [canonical_fixed_len]u8 = @splat(0);
+        @memcpy(b[0..domain_tag.len], domain_tag);
+        const p = domain_tag.len;
+        std.mem.writeInt(u64, b[p..][0..8], self.seed, .little);
+        std.mem.writeInt(u64, b[p + 8 ..][0..8], self.rng_state, .little);
+        std.mem.writeInt(u64, b[p + 16 ..][0..8], self.clock, .little);
+        const r = self.running orelse Slot{ .id = 0, .priority = 0, .service = 0 };
+        b[p + 24] = @intFromBool(self.running != null);
+        b[p + 25] = r.priority;
+        b[p + 26] = r.service;
+        std.mem.writeInt(u32, b[p + 28 ..][0..4], r.id, .little);
+        std.mem.writeInt(u32, b[p + 32 ..][0..4], @intCast(self.queue.items.len), .little);
+        std.mem.writeInt(u32, b[p + 36 ..][0..4], self.completed, .little);
+        std.mem.writeInt(u32, b[p + 40 ..][0..4], self.started, .little);
+        return b;
+    }
+
+    fn slotBytes(s: Slot) [canonical_slot_len]u8 {
+        var b: [canonical_slot_len]u8 = @splat(0);
+        std.mem.writeInt(u32, b[0..4], s.id, .little);
+        b[4] = s.priority;
+        b[5] = s.service;
+        return b;
+    }
+
+    /// The canonical bytes of DESIGN.md. The caller owns the result.
+    pub fn canonical(self: State, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const out = try gpa.alloc(u8, canonical_fixed_len + canonical_slot_len * self.queue.items.len);
+        @memcpy(out[0..canonical_fixed_len], &self.fixedPart());
+        for (self.queue.items, 0..) |s, i| {
+            @memcpy(out[canonical_fixed_len + i * canonical_slot_len ..][0..canonical_slot_len], &slotBytes(s));
+        }
+        return out;
+    }
+
+    /// SHA-256 of the canonical bytes, computed without allocating.
+    pub fn digest(self: State) Digest {
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        h.update(&self.fixedPart());
+        for (self.queue.items) |s| h.update(&slotBytes(s));
+        var out: Digest = undefined;
+        h.final(&out);
+        return out;
+    }
+};
+
+test "canonical state has the documented layout" {
+    const gpa = std.testing.allocator;
+    try std.testing.expectEqual(67, canonical_fixed_len);
+    var s = State{ .seed = 6, .rng_state = 0x6526b0e96899febb, .clock = 1 };
+    defer s.deinit(gpa);
+    s.running = .{ .id = 0, .priority = 2, .service = 1 };
+    s.started = 1;
+    try s.queue.append(gpa, .{ .id = 1, .priority = 0, .service = 1 });
+    try s.queue.append(gpa, .{ .id = 2, .priority = 2, .service = 4 });
+    const bytes = try s.canonical(gpa);
+    defer gpa.free(bytes);
+    // Tick 0 of the seeded fixture, from fixtures/canonical/states.json.
+    var want: [83]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&want, "6563686f2e6a6f6271756575652e73746174652e7631000600000000000000bbfe9968e9b026650100000000000000010201000000000002000000000000000100000001000000000100000200000002040000");
+    try std.testing.expectEqualSlices(u8, &want, bytes);
+}
+
+test "digest hashes the canonical bytes and depends on queue order" {
+    const gpa = std.testing.allocator;
+    var s = State{ .seed = 6, .rng_state = 1 };
+    defer s.deinit(gpa);
+    try s.queue.append(gpa, .{ .id = 1, .priority = 0, .service = 1 });
+    try s.queue.append(gpa, .{ .id = 2, .priority = 0, .service = 1 });
+    const bytes = try s.canonical(gpa);
+    defer gpa.free(bytes);
+    var want: Digest = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &want, .{});
+    const before = s.digest();
+    try std.testing.expectEqualSlices(u8, &want, &before);
+    std.mem.swap(Slot, &s.queue.items[0], &s.queue.items[1]);
+    try std.testing.expect(!std.mem.eql(u8, &before, &s.digest()));
+}
