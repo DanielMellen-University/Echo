@@ -64,3 +64,61 @@ test "render writes one line per record with lowercase hex" {
     defer gpa.free(text);
     try std.testing.expectEqualStrings("0 0 input 01ab\n12 3 checkpoint \n", text);
 }
+
+pub const ParseError = recording.Error || error{BadTranscript};
+
+/// Parses transcript text into records. A carriage return before a line
+/// feed is ignored, so a checkout with CRLF line endings still parses.
+pub fn parse(gpa: std.mem.Allocator, text: []const u8) ParseError!Recording {
+    var out = Recording.init(gpa);
+    errdefer out.deinit();
+    var payload: std.ArrayList(u8) = .empty;
+    defer payload.deinit(gpa);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0) {
+            if (lines.peek() == null) break;
+            return error.BadTranscript;
+        }
+        var fields = std.mem.splitScalar(u8, line, ' ');
+        const tick = std.fmt.parseInt(u64, fields.next().?, 10) catch return error.BadTranscript;
+        const ordinal = std.fmt.parseInt(u32, fields.next() orelse return error.BadTranscript, 10) catch return error.BadTranscript;
+        const class = parseClassName(fields.next() orelse return error.BadTranscript) orelse return error.BadTranscript;
+        const hex = fields.next() orelse return error.BadTranscript;
+        if (fields.next() != null or hex.len % 2 != 0) return error.BadTranscript;
+        try payload.resize(gpa, hex.len / 2);
+        _ = std.fmt.hexToBytes(payload.items, hex) catch return error.BadTranscript;
+        try out.addRecord(.{ .tick = tick, .ordinal = ordinal, .class = class, .payload = payload.items });
+    }
+    return out;
+}
+
+test "parse reads what render writes" {
+    const gpa = std.testing.allocator;
+    const text = "0 0 input 01ab\n0 1 observation 00\n3 0 checkpoint \n";
+    var r = try parse(gpa, text);
+    defer r.deinit();
+    try std.testing.expectEqual(@as(usize, 3), r.items().len);
+    try std.testing.expectEqualSlices(u8, &.{ 0x01, 0xab }, r.items()[0].payload);
+    const again = try render(gpa, r.items());
+    defer gpa.free(again);
+    try std.testing.expectEqualStrings(text, again);
+}
+
+test "parse accepts CRLF and rejects malformed lines" {
+    const gpa = std.testing.allocator;
+    var r = try parse(gpa, "1 0 input 00\r\n1 1 checkpoint ff\r\n");
+    r.deinit();
+    const bad = [_][]const u8{
+        "x 0 input 00\n",
+        "0 0 thing 00\n",
+        "0 0 input 0\n",
+        "0 0 input zz\n",
+        "0 0 input 00 extra\n",
+        "0 0\n",
+        "0 0 input 00\n\n0 1 input 00\n",
+    };
+    for (bad) |text| try std.testing.expectError(error.BadTranscript, parse(gpa, text));
+    try std.testing.expectError(error.BackwardsTick, parse(gpa, "2 0 input 00\n1 0 input 00\n"));
+}
