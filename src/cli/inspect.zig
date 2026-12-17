@@ -138,3 +138,59 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
 
     return exit.fromStatus(trace.status);
 }
+
+test "parseOptions handles path, --index, help, and errors" {
+    const o = parseOptions(&.{ "trace.echo", "--index" });
+    try std.testing.expectEqualStrings("trace.echo", o.ok.path);
+    try std.testing.expect(o.ok.show_index);
+    try std.testing.expect(parseOptions(&.{"--help"}) == .help);
+    try std.testing.expect(parseOptions(&.{}) == .err);
+    try std.testing.expect(parseOptions(&.{ "a.echo", "b.echo" }) == .err);
+    try std.testing.expect(parseOptions(&.{ "a.echo", "--unknown" }) == .err);
+}
+
+test "run reports complete, incomplete, and corrupt traces with distinct exit codes" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var w = try format.Writer.init(gpa, .{ .header = .{ .seed = 7 } });
+    defer w.deinit();
+    try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "hi" });
+    const full = try w.finish();
+    defer gpa.free(full);
+
+    const ok_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/ok.echo", .{tmp.sub_path});
+    defer gpa.free(ok_path);
+    const inc_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/inc.echo", .{tmp.sub_path});
+    defer gpa.free(inc_path);
+    const bad_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/bad.echo", .{tmp.sub_path});
+    defer gpa.free(bad_path);
+
+    try fs.writeAll(io, ok_path, full);
+    try fs.writeAll(io, inc_path, full[0 .. full.len - 2]);
+    try fs.writeAll(io, bad_path, "NOT_ECHO_HEADER_BYTES_AT_ALL_0123456789");
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const c_ok = try run(gpa, io, &.{ ok_path, "--index" }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_ok);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "status: complete\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "index (2 entries):\n") != null);
+
+    out_buf.clearRetainingCapacity();
+    const c_inc = try run(gpa, io, &.{inc_path}, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.incomplete, c_inc);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "status: incomplete\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "reason: unverified_tail\n") != null);
+
+    out_buf.clearRetainingCapacity();
+    const c_bad = try run(gpa, io, &.{bad_path}, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.corrupt, c_bad);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "status: corrupt\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "reason: bad_magic\n") != null);
+}
