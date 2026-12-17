@@ -125,3 +125,38 @@ test "inspect returns exact exit codes on complete, incomplete, and corrupt fixt
     defer missing.deinit(gpa);
     try std.testing.expectEqual(@as(u8, 5), missing.code);
 }
+
+test "replay produces byte-identical transcripts across two runs on the fixture" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const t1 = try tmpFile(gpa, &tmp.sub_path, "run1.transcript");
+    defer gpa.free(t1);
+    const t2 = try tmpFile(gpa, &tmp.sub_path, "run2.transcript");
+    defer gpa.free(t2);
+
+    var r1 = try runEcho(gpa, &.{ "replay", "fixtures/seeded-jobqueue.echo", "--transcript", t1 });
+    defer r1.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r1.code);
+    try std.testing.expect(std.mem.indexOf(u8, r1.stdout, "result: match\n") != null);
+
+    var r2 = try runEcho(gpa, &.{ "replay", "fixtures/seeded-jobqueue.echo", "--transcript", t2 });
+    defer r2.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r2.code);
+
+    var r_stdout = try runEcho(gpa, &.{ "replay", "fixtures/seeded-jobqueue.echo", "--transcript", "-" });
+    defer r_stdout.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r_stdout.code);
+
+    const want = try readFile(gpa, "fixtures/replay/clean.transcript");
+    defer gpa.free(want);
+    const got1 = try readFile(gpa, t1);
+    defer gpa.free(got1);
+    const got2 = try readFile(gpa, t2);
+    defer gpa.free(got2);
+
+    try std.testing.expectEqualStrings(want, got1);
+    try std.testing.expectEqualStrings(got1, got2);
+    try std.testing.expectEqualStrings(want, r_stdout.stdout);
+}
