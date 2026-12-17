@@ -34,6 +34,46 @@ pub const FileHeader = struct {
         bytes.writeU64(&b, 28, self.seed);
         return b;
     }
+
+    pub const DecodeError = error{
+        /// Fewer than 36 bytes.
+        ShortFileHeader,
+        /// Header length field below 36 or past the end of the data.
+        BadHeaderLength,
+        BadMagic,
+        UnsupportedMajor,
+    };
+
+    pub const Decoded = struct {
+        header: FileHeader,
+        /// Where the first chunk starts.
+        len: u16,
+    };
+
+    /// Decodes the header at the start of data. Checks run in a fixed order:
+    /// length, magic, major version, then the header length field.
+    pub fn decode(data: []const u8) DecodeError!Decoded {
+        if (data.len < layout.file_header_len) return error.ShortFileHeader;
+        if (!std.mem.eql(u8, data[0..4], layout.file_magic)) return error.BadMagic;
+        const major = bytes.readU16(data, 4);
+        if (major != layout.format_major) return error.UnsupportedMajor;
+        const len = bytes.readU16(data, 8);
+        if (len < layout.file_header_len or len > data.len) return error.BadHeaderLength;
+        return .{
+            .len = len,
+            .header = .{
+                .major = major,
+                .minor = bytes.readU16(data, 6),
+                .flags = bytes.readU16(data, 10),
+                .producer_id = bytes.readU32(data, 12),
+                .producer_version = bytes.readU32(data, 16),
+                .schema_id = bytes.readU16(data, 20),
+                .schema_version = bytes.readU16(data, 22),
+                .tick_unit = bytes.readU16(data, 24),
+                .seed = bytes.readU64(data, 28),
+            },
+        };
+    }
 };
 
 test "encode matches the minimal fixture header" {
@@ -53,4 +93,32 @@ test "encode places the seed and ids" {
     try std.testing.expectEqual(@as(u32, 1), bytes.readU32(&b, 12));
     try std.testing.expectEqual(@as(u16, 1), bytes.readU16(&b, 20));
     try std.testing.expectEqual(@as(u64, 6), bytes.readU64(&b, 28));
+}
+
+test "decode round trips encode" {
+    const h = FileHeader{ .producer_id = 7, .producer_version = 3, .schema_id = 9, .schema_version = 2, .seed = 0xfedcba9876543210 };
+    const d = try FileHeader.decode(&h.encode());
+    try std.testing.expectEqual(h, d.header);
+    try std.testing.expectEqual(@as(u16, 36), d.len);
+}
+
+test "decode rejects short, foreign, and future major headers" {
+    var b = (FileHeader{}).encode();
+    try std.testing.expectError(error.ShortFileHeader, FileHeader.decode(b[0..35]));
+    try std.testing.expectError(error.ShortFileHeader, FileHeader.decode(""));
+    b[3] = 'X';
+    try std.testing.expectError(error.BadMagic, FileHeader.decode(&b));
+    b[3] = 'O';
+    bytes.writeU16(&b, 4, 2);
+    try std.testing.expectError(error.UnsupportedMajor, FileHeader.decode(&b));
+    bytes.writeU16(&b, 4, 0);
+    try std.testing.expectError(error.UnsupportedMajor, FileHeader.decode(&b));
+}
+
+test "decode rejects a header length below 36 or past the data" {
+    var b = (FileHeader{}).encode();
+    bytes.writeU16(&b, 8, 35);
+    try std.testing.expectError(error.BadHeaderLength, FileHeader.decode(&b));
+    bytes.writeU16(&b, 8, 37);
+    try std.testing.expectError(error.BadHeaderLength, FileHeader.decode(&b));
 }
