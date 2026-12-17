@@ -120,5 +120,21 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     defer trace.deinit(gpa);
 
     try writeSummary(out, &trace);
+
+    if (opts.show_index) {
+        const entries = try format.rebuildIndex(gpa, data);
+        defer gpa.free(entries);
+        try out.print("index ({d} entries):\n", .{entries.len});
+        for (entries) |e| {
+            try out.print("  seq={d} offset={d} type={s} first_tick={d} events={d}\n", .{
+                e.sequence,
+                e.offset,
+                @tagName(e.chunk_type),
+                e.first_tick,
+                e.event_count,
+            });
+        }
+    }
+
     return exit.fromStatus(trace.status);
 }
