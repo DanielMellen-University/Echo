@@ -2,7 +2,13 @@
 //! virtual clock and checks it against the recorded trace.
 
 const std = @import("std");
+const Io = std.Io;
+const format = @import("../format.zig");
+const replay_mod = @import("../replay.zig");
 const args_mod = @import("args.zig");
+const exit = @import("exit.zig");
+const fs = @import("fs.zig");
+const output = @import("output.zig");
 
 pub const usage =
     \\Usage: echo replay <trace.echo> [options]
@@ -59,6 +65,76 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     } };
 }
 
+pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytype, err: anytype) !u8 {
+    const opts = switch (parseOptions(argv)) {
+        .help => {
+            try out.writeAll(usage);
+            return exit.ok;
+        },
+        .err => |msg| {
+            try err.print("echo replay: {s}\n\n{s}", .{ msg, usage });
+            return exit.usage;
+        },
+        .ok => |o| o,
+    };
+
+    const data = fs.readAll(gpa, io, opts.path) catch |e| {
+        try err.print("echo replay: cannot read '{s}': {s}\n", .{ opts.path, @errorName(e) });
+        return exit.io_error;
+    };
+    defer gpa.free(data);
+
+    var trace = try format.read(gpa, data);
+    defer trace.deinit(gpa);
+
+    if (trace.status != .complete) {
+        try err.print("echo replay: trace '{s}' is {s} ({s}", .{
+            opts.path,
+            @tagName(trace.status),
+            @tagName(trace.reason),
+        });
+        if (trace.first_bad_offset) |off| {
+            try err.print(" at offset {d}", .{off});
+        }
+        try err.writeAll(")\n");
+        return exit.fromStatus(trace.status);
+    }
+
+    var verdict = replay_mod.verify(gpa, &trace, .{ .reverse_tie_at = opts.reverse_tie_at }) catch |e| {
+        switch (e) {
+            error.SchemaMismatch => {
+                const h = trace.header.?;
+                try err.print("echo replay: unsupported schema {d}.{d} (expected 1.1)\n", .{ h.schema_id, h.schema_version });
+                return exit.corrupt;
+            },
+            error.BadInput => {
+                try err.writeAll("echo replay: malformed job queue input payload\n");
+                return exit.corrupt;
+            },
+            error.TooLarge => {
+                try err.writeAll("echo replay: trace exceeds adapter limits\n");
+                return exit.corrupt;
+            },
+            error.TraceNotComplete => return exit.incomplete,
+            else => return e,
+        }
+    };
+    defer verdict.deinit();
+
+    if (verdict.mismatch()) |m| {
+        try output.writeMismatch(out, m);
+        return exit.mismatch;
+    }
+
+    const h = trace.header.?;
+    try out.writeAll("result: match\n");
+    try out.print("seed: {d}\n", .{h.seed});
+    try out.print("ticks: {d}\n", .{trace.tally.finalTick() + 1});
+    try out.print("records: {d}\n", .{verdict.replayed.items().len});
+    try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(verdict.replayed.items()));
+    return exit.ok;
+}
+
 test "parseOptions handles trace path, flags, help, and errors" {
     const o = parseOptions(&.{ "demo.echo", "--reverse-tie-at", "6", "--transcript", "-" });
     try std.testing.expectEqualStrings("demo.echo", o.ok.path);
@@ -69,4 +145,34 @@ test "parseOptions handles trace path, flags, help, and errors" {
     try std.testing.expect(parseOptions(&.{}) == .err);
     try std.testing.expect(parseOptions(&.{ "a.echo", "b.echo" }) == .err);
     try std.testing.expect(parseOptions(&.{ "a.echo", "--reverse-tie-at", "bad" }) == .err);
+}
+
+test "run verifies clean trace and reports tick-6 divergence" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var rec = try replay_mod.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer rec.deinit();
+    const encoded = try replay_mod.encode(gpa, rec, 6);
+    defer gpa.free(encoded);
+
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/clean.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    try fs.writeAll(io, path, encoded);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const c_ok = try run(gpa, io, &.{path}, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_ok);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "result: match\n") != null);
+
+    out_buf.clearRetainingCapacity();
+    const c_div = try run(gpa, io, &.{ path, "--reverse-tie-at", "6" }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.mismatch, c_div);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "first_mismatch_tick: 6\n") != null);
 }
