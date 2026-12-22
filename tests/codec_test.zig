@@ -274,3 +274,44 @@ test "the seeded fixture can be read from any indexed chunk" {
         }
     }
 }
+
+test "v1 fixture bytes match the pinned SHA-256 digests" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const list = try readFile(gpa, "fixtures/v1.sha256");
+    defer gpa.free(list);
+
+    var lines = std.mem.tokenizeScalar(u8, list, '\n');
+    var checked: usize = 0;
+    var traces: usize = 0;
+    while (lines.next()) |line| {
+        const sep = std.mem.indexOf(u8, line, "  ") orelse return error.BadDigestList;
+        const want = line[0..sep];
+        const path = line[sep + 2 ..];
+        try std.testing.expectEqual(@as(usize, 64), want.len);
+
+        const data = try readFile(gpa, path);
+        defer gpa.free(data);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
+        const got = std.fmt.bytesToHex(digest, .lower);
+        std.testing.expectEqualStrings(want, &got) catch |e| {
+            std.debug.print("{s}: expected {s}, got {s}\n", .{ path, want, &got });
+            return e;
+        };
+        checked += 1;
+        if (std.mem.endsWith(u8, path, ".echo")) traces += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 23), checked);
+    try std.testing.expectEqual(@as(usize, 20), traces);
+
+    // Every checked-in trace fixture is pinned.
+    var dir = try std.Io.Dir.cwd().openDir(io, "fixtures", .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    var found: usize = 0;
+    while (try it.next(io)) |entry| {
+        if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".echo")) found += 1;
+    }
+    try std.testing.expectEqual(traces, found);
+}
