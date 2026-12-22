@@ -231,6 +231,8 @@ The CLI in `src/cli/` exposes four trace commands plus `version` and `help`:
 - `echo replay <trace.echo> [--reverse-tie-at <tick>] [--transcript <path|->]` replays a complete schema 1.1 trace on the virtual clock, verifies it against the recorded trace, and reports either a match or the earliest mismatching tick with both checkpoint digests and tick records. Passing `--transcript -` writes the canonical transcript directly to stdout.
 - `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
 
+
+`record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 1.0.0 (trace format 1.0)`. `version` and `help` reject extra arguments with exit code 2.
 Exit codes:
 
 | Code | Meaning |
