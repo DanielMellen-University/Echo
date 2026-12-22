@@ -63,6 +63,15 @@ pub fn encode(gpa: std.mem.Allocator, rec: Recording, seed: u64) ![]u8 {
     return w.finish();
 }
 
+/// Encodes a recording as a complete trace in format 1.0 or format 2.0.
+/// The caller owns the bytes.
+pub fn encodeVersion(gpa: std.mem.Allocator, rec: Recording, seed: u64, format_major: u16) ![]u8 {
+    const v1 = try encode(gpa, rec, seed);
+    if (format_major != 2) return v1;
+    defer gpa.free(v1);
+    return format.container.encodeV2(gpa, v1);
+}
+
 test "an encoded recording reads back complete" {
     const gpa = std.testing.allocator;
     var rec = try record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });

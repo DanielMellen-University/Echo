@@ -24,6 +24,7 @@ pub const usage =
     \\  --jobs <u32>                Number of jobs to schedule (default: 8)
     \\  --reverse-tie-at <tick>     Reverse equal-priority tie breaking at this tick
     \\  --transcript <path>         Also write canonical transcript to this path
+    \\  --format <1|2>              Trace format version to write (default: 1)
     \\  -h, --help                  Print this help
     \\
 ;
@@ -35,6 +36,7 @@ pub const Options = struct {
     jobs: u32 = default_jobs,
     reverse_tie_at: ?u64 = null,
     transcript_path: ?[]const u8 = null,
+    format_major: u16 = 1,
 };
 
 pub const ParseOutcome = union(enum) {
@@ -50,6 +52,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     var jobs: u32 = default_jobs;
     var reverse_tie_at: ?u64 = null;
     var transcript_path: ?[]const u8 = null;
+    var format_major: u16 = 1;
 
     var c = args_mod.Cursor.init(argv);
     while (c.next()) |arg| {
@@ -67,6 +70,15 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
             reverse_tie_at = c.nextU64() catch return .{ .err = "invalid integer for --reverse-tie-at" };
         } else if (std.mem.eql(u8, arg, "--transcript")) {
             transcript_path = c.nextValue() catch return .{ .err = "missing value for --transcript" };
+        } else if (std.mem.eql(u8, arg, "--format")) {
+            const v = c.nextValue() catch return .{ .err = "missing value for --format" };
+            if (std.mem.eql(u8, v, "1")) {
+                format_major = 1;
+            } else if (std.mem.eql(u8, v, "2")) {
+                format_major = 2;
+            } else {
+                return .{ .err = "--format must be 1 or 2" };
+            }
         } else {
             return .{ .err = "unexpected argument" };
         }
@@ -82,6 +94,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
         .jobs = jobs,
         .reverse_tie_at = reverse_tie_at,
         .transcript_path = transcript_path,
+        .format_major = format_major,
     } };
 }
 
@@ -113,7 +126,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     });
     defer rec.deinit();
 
-    const encoded = try replay.encode(gpa, rec, opts.seed);
+    const encoded = try replay.encodeVersion(gpa, rec, opts.seed, opts.format_major);
     defer gpa.free(encoded);
 
     fs.writeAll(io, opts.out_path, encoded) catch |e| {
