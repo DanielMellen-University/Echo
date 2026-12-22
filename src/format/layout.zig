@@ -32,3 +32,20 @@ test "layout sizes add up" {
     // The smallest complete trace is a header and an empty terminal chunk.
     try std.testing.expectEqual(120, file_header_len + chunk_overhead + terminal_payload_len);
 }
+
+/// Major version in the file header of a format 2.0 trace.
+pub const format_v2_major: u16 = 2;
+/// File header flag bit 0 marks a format 2.0 container.
+pub const flag_v2_container: u16 = 1;
+/// Compression method ids stored in the file header of a format 2.0 trace.
+pub const compression_none: u16 = 0;
+pub const compression_deflate: u16 = 1;
+/// Digest ids stored in the file header of a format 2.0 trace.
+pub const digest_sha256: u16 = 1;
+
+pub const footer_start_magic = "ECH2";
+pub const footer_end_magic = "2HCE";
+/// Start magic, stored length, uncompressed length, SHA-256, end magic.
+pub const footer_len = 56;
+pub const footer_digest_offset = 20;
+pub const digest_len = 32;
