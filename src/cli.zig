@@ -114,27 +114,27 @@ test "dispatcher handles version, help, subcommand help, and unknown command" {
     var err_buf: std.Io.Writer.Allocating = .init(gpa);
     defer err_buf.deinit();
 
-    const c_ver = try run(gpa, io, &.{ "echo", "version" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    const c_ver = try run(gpa, io, &.{ "echo", "version" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, c_ver);
-    try std.testing.expectEqualStrings("echo 0.1.0 (trace format 1.0)\n", out_buf.written());
+    try std.testing.expectEqualStrings("echo 1.0.0 (trace format 1.0)\n", out_buf.written());
 
     out_buf.clearRetainingCapacity();
-    const c_help = try run(gpa, io, &.{ "echo", "help", "record" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    const c_help = try run(gpa, io, &.{ "echo", "help", "record" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, c_help);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo record") != null);
 
     err_buf.clearRetainingCapacity();
-    const c_help_extra = try run(gpa, io, &.{ "echo", "help", "record", "extra" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    const c_help_extra = try run(gpa, io, &.{ "echo", "help", "record", "extra" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.usage, c_help_extra);
     try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "echo help: unexpected argument 'extra'") != null);
 
     err_buf.clearRetainingCapacity();
-    const c_extra = try run(gpa, io, &.{ "echo", "version", "extra" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    const c_extra = try run(gpa, io, &.{ "echo", "version", "extra" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.usage, c_extra);
     try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "unexpected argument 'extra'") != null);
 
     err_buf.clearRetainingCapacity();
-    const c_bad = try run(gpa, io, &.{ "echo", "bogus" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    const c_bad = try run(gpa, io, &.{ "echo", "bogus" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.usage, c_bad);
     try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "unknown command 'bogus'") != null);
 }

@@ -44,7 +44,7 @@ test "version, help, subcommand help, and unknown command" {
     var ver = try runEcho(gpa, &.{"version"});
     defer ver.deinit(gpa);
     try std.testing.expectEqual(@as(u8, 0), ver.code);
-    try std.testing.expectEqualStrings("echo 0.1.0 (trace format 1.0)\n", ver.stdout);
+    try std.testing.expectEqualStrings("echo 1.0.0 (trace format 1.0)\n", ver.stdout);
 
     var help = try runEcho(gpa, &.{"help"});
     defer help.deinit(gpa);
