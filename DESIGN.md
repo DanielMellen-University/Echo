@@ -263,7 +263,7 @@ Echo 1.0.0 writes and reads trace format 1.0, the layout described in this docum
 
 - Every trace written by Echo 1.0.0 has major version 1 and minor version 0 in the file header, and Echo 1.0.0 reads any trace with major version 1.
 - Traces written by earlier Echo builds use the same format 1.0 bytes. The shared fixtures in `fixtures/` are the reference for those bytes, and `fixtures/v1.sha256` pins their SHA-256 digests. `zig build test` fails if any pinned fixture changes.
-- Later Echo versions will add optional features, such as compression and a whole file digest, without changing the format 1.0 layout. Those versions will keep reading format 1.0 traces, so a trace recorded by 1.0.0 stays readable.
+- Format 2.0 adds compression and a whole file digest without changing the format 1.0 layout. Readers that support format 2.0 keep reading format 1.0 traces, so a trace recorded by 1.0.0 stays readable. Echo 1.0.0 does not read format 2.0 traces and reports them as corrupt (`unsupported_major`).
 - A change that format 1.0 readers cannot read would raise the major version, and a 1.0 reader rejects any other major version as corrupt (`unsupported_major`).
 
 ## Format 2.0
