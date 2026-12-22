@@ -26,3 +26,74 @@ test "writeAll and readAll round trip binary bytes" {
     defer gpa.free(got);
     try std.testing.expectEqualSlices(u8, &sample, got);
 }
+
+/// Returns the canonical absolute path of the given path. When the path does
+/// not exist yet, the parent directory is resolved and the file name is
+/// appended, so a path that will be created still compares correctly.
+fn canonicalPath(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
+    const cwd = Io.Dir.cwd();
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    if (cwd.realPathFile(io, path, &buf)) |n| {
+        return gpa.dupe(u8, buf[0..n]);
+    } else |_| {}
+
+    const parent = std.fs.path.dirname(path) orelse ".";
+    const base = std.fs.path.basename(path);
+    if (cwd.realPathFile(io, parent, &buf)) |n| {
+        return std.fs.path.join(gpa, &.{ buf[0..n], base });
+    } else |_| {}
+
+    const n = try cwd.realPath(io, &buf);
+    return std.fs.path.resolve(gpa, &.{ buf[0..n], path });
+}
+
+fn pathsEqual(a: []const u8, b: []const u8) bool {
+    if (@import("builtin").os.tag == .windows) return std.ascii.eqlIgnoreCase(a, b);
+    return std.mem.eql(u8, a, b);
+}
+
+/// True when two paths name the same file. Existing files are compared by
+/// file identity, which also catches hard links and symbolic links. Paths
+/// that do not exist yet are compared by their canonical absolute form.
+pub fn samePath(gpa: std.mem.Allocator, io: Io, a: []const u8, b: []const u8) !bool {
+    const cwd = Io.Dir.cwd();
+    const sa = cwd.statFile(io, a, .{}) catch null;
+    const sb = cwd.statFile(io, b, .{}) catch null;
+    if (sa != null and sb != null and sa.?.kind == .file and sb.?.kind == .file) {
+        return sa.?.inode == sb.?.inode;
+    }
+    const ca = try canonicalPath(gpa, io, a);
+    defer gpa.free(ca);
+    const cb = try canonicalPath(gpa, io, b);
+    defer gpa.free(cb);
+    return pathsEqual(ca, cb);
+}
+
+test "samePath matches the same file spelled differently" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const dir = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer gpa.free(dir);
+    const a = try std.fs.path.join(gpa, &.{ dir, "a.echo" });
+    defer gpa.free(a);
+    const a_dot = try std.fs.path.join(gpa, &.{ dir, ".", "a.echo" });
+    defer gpa.free(a_dot);
+    const b = try std.fs.path.join(gpa, &.{ dir, "b.echo" });
+    defer gpa.free(b);
+    const fresh = try std.fs.path.join(gpa, &.{ dir, "new.echo" });
+    defer gpa.free(fresh);
+    const fresh_dot = try std.fmt.allocPrint(gpa, "{s}/./new.echo", .{dir});
+    defer gpa.free(fresh_dot);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.echo", .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.echo", .data = "y" });
+
+    try std.testing.expect(try samePath(gpa, io, a, a));
+    try std.testing.expect(try samePath(gpa, io, a, a_dot));
+    try std.testing.expect(!try samePath(gpa, io, a, b));
+    try std.testing.expect(try samePath(gpa, io, fresh, fresh_dot));
+    try std.testing.expect(!try samePath(gpa, io, fresh, a));
+}
