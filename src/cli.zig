@@ -160,3 +160,17 @@ test "dispatcher handles version, help, subcommand help, and unknown command" {
 test {
     std.testing.refAllDecls(@This());
 }
+
+test "record reports out of memory with exit code 5 instead of crashing" {
+    const io = std.testing.io;
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var out_buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer err_buf.deinit();
+
+    const code = try run(failing.allocator(), io, &.{ "echo", "record", "--out", ".zig-cache/oom-record.echo", "--jobs", "4294967295" }, "1.0.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.io_error, code);
+    try std.testing.expectEqualStrings("echo: out of memory\n", err_buf.written());
+    try std.testing.expectEqual(@as(usize, 0), out_buf.written().len);
+}
