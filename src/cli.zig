@@ -174,3 +174,48 @@ test "record reports out of memory with exit code 5 instead of crashing" {
     try std.testing.expectEqualStrings("echo: out of memory\n", err_buf.written());
     try std.testing.expectEqual(@as(usize, 0), out_buf.written().len);
 }
+
+test "inspect, replay, and compare report out of memory with exit code 5" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/oom.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    const tpath = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/oom.transcript", .{tmp.sub_path});
+    defer gpa.free(tpath);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+    const c_rec = try run(gpa, io, &.{ "echo", "record", "--out", path, "--transcript", tpath }, "1.0.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_rec);
+
+    const cases = [_][]const []const u8{
+        &.{ "echo", "inspect", path, "--index" },
+        &.{ "echo", "replay", path },
+        &.{ "echo", "compare", path, path },
+        &.{ "echo", "compare", "--transcript", tpath, tpath },
+    };
+    for (cases) |argv| {
+        // Fail the first allocation, then every later one in turn, so the
+        // failure lands in reading, decoding, or replaying.
+        var fail_index: usize = 0;
+        while (fail_index < 400) : (fail_index += 1) {
+            var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = fail_index });
+            out_buf.clearRetainingCapacity();
+            err_buf.clearRetainingCapacity();
+            const code = try run(failing.allocator(), io, argv, "1.0.0", &out_buf.writer, &err_buf.writer);
+            if (!failing.has_induced_failure) {
+                try std.testing.expectEqual(exit.ok, code);
+                break;
+            }
+            if (code != exit.io_error or !std.mem.eql(u8, err_buf.written(), "echo: out of memory\n")) {
+                std.debug.print("{s}: fail_index {d}, exit {d}, stderr {s}\n", .{ argv[1], fail_index, code, err_buf.written() });
+                return error.OutOfMemoryNotReported;
+            }
+        }
+    }
+}
