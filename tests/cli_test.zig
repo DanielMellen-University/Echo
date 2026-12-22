@@ -293,3 +293,108 @@ test "DESIGN.md release check passes end to end through the CLI" {
     try std.testing.expect(std.mem.indexOf(u8, r_cmp.stdout, "expected_checkpoint: c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, r_cmp.stdout, "actual_checkpoint: bcde4a024d1577e722e9c0b89b456a5ca6276fc5a30bc13ca5ae74db7d37c323\n") != null);
 }
+
+fn expectContains(haystack: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, haystack, needle) == null) {
+        std.debug.print("missing '{s}' in:\n{s}\n", .{ needle, haystack });
+        return error.MissingText;
+    }
+}
+
+test "record --format 2 writes a format 2.0 trace that inspect, replay, and compare read" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const v1 = try tmpFile(gpa, &tmp.sub_path, "v1.echo");
+    defer gpa.free(v1);
+    const v2 = try tmpFile(gpa, &tmp.sub_path, "v2.echo");
+    defer gpa.free(v2);
+    const d2 = try tmpFile(gpa, &tmp.sub_path, "d2.echo");
+    defer gpa.free(d2);
+
+    var r1 = try runEcho(gpa, &.{ "record", "--out", v1 });
+    defer r1.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r1.code);
+    var r2 = try runEcho(gpa, &.{ "record", "--out", v2, "--format", "2" });
+    defer r2.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r2.code);
+    var r3 = try runEcho(gpa, &.{ "record", "--out", d2, "--format", "2", "--reverse-tie-at", "6" });
+    defer r3.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), r3.code);
+
+    var bad = try runEcho(gpa, &.{ "record", "--out", v2, "--format", "3" });
+    defer bad.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 2), bad.code);
+
+    var ins1 = try runEcho(gpa, &.{ "inspect", v1 });
+    defer ins1.deinit(gpa);
+    try expectContains(ins1.stdout, "format: 1.0\ncompression: none\ndigest: none\n");
+
+    var ins2 = try runEcho(gpa, &.{ "inspect", v2, "--index" });
+    defer ins2.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), ins2.code);
+    try expectContains(ins2.stdout, "status: complete\n");
+    try expectContains(ins2.stdout, "header: version=2.0 ");
+    try expectContains(ins2.stdout, "format: 2.0\ncompression: deflate\ndigest: sha256 verified ");
+    try expectContains(ins2.stdout, "index (2 entries):\n");
+
+    var rp = try runEcho(gpa, &.{ "replay", v2 });
+    defer rp.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), rp.code);
+    try expectContains(rp.stdout, "result: match\n");
+
+    var c12 = try runEcho(gpa, &.{ "compare", v1, v2 });
+    defer c12.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), c12.code);
+    try expectContains(c12.stdout, "result: match\n");
+
+    var c21 = try runEcho(gpa, &.{ "compare", v2, "fixtures/seeded-jobqueue.echo" });
+    defer c21.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), c21.code);
+
+    var cd = try runEcho(gpa, &.{ "compare", v1, d2 });
+    defer cd.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 1), cd.code);
+    try expectContains(cd.stdout, "first_mismatch_tick: 6\n");
+}
+
+test "damaged and cut format 2.0 traces exit 4 and 3 from inspect and replay" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const v2 = try tmpFile(gpa, &tmp.sub_path, "v2.echo");
+    defer gpa.free(v2);
+    var r2 = try runEcho(gpa, &.{ "record", "--out", v2, "--format", "2" });
+    defer r2.deinit(gpa);
+    const data = try readFile(gpa, v2);
+    defer gpa.free(data);
+
+    const cut = try tmpFile(gpa, &tmp.sub_path, "cut.echo");
+    defer gpa.free(cut);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cut.echo", .data = data[0 .. data.len - 10] });
+    var ic = try runEcho(gpa, &.{ "inspect", cut });
+    defer ic.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 3), ic.code);
+    try expectContains(ic.stdout, "status: incomplete\n");
+    try expectContains(ic.stdout, "digest: sha256 missing\n");
+    var rc = try runEcho(gpa, &.{ "replay", cut });
+    defer rc.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 3), rc.code);
+
+    const bad = try gpa.dupe(u8, data);
+    defer gpa.free(bad);
+    bad[100] ^= 0x01;
+    const bad_path = try tmpFile(gpa, &tmp.sub_path, "bad.echo");
+    defer gpa.free(bad_path);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "bad.echo", .data = bad });
+    var ib = try runEcho(gpa, &.{ "inspect", bad_path });
+    defer ib.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), ib.code);
+    try expectContains(ib.stdout, "reason: digest_mismatch\n");
+    var rb = try runEcho(gpa, &.{ "replay", bad_path });
+    defer rb.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), rb.code);
+    var cb = try runEcho(gpa, &.{ "compare", v2, bad_path });
+    defer cb.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), cb.code);
+}

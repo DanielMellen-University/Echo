@@ -66,8 +66,8 @@ pub fn writeSummary(writer: anytype, trace: *const format.Trace) !void {
         try writer.print(
             "header: version={d}.{d} len={d} producer={d}.{d} schema={d}.{d} tick_unit={d} seed={d}\n",
             .{
-                h.major,
-                h.minor,
+                if (trace.info.major != 0) trace.info.major else h.major,
+                if (trace.info.major != 0) trace.info.minor else h.minor,
                 trace.header_len,
                 h.producer_id,
                 h.producer_version,
@@ -77,6 +77,25 @@ pub fn writeSummary(writer: anytype, trace: *const format.Trace) !void {
                 h.seed,
             },
         );
+    }
+    if (trace.info.major != 0 or trace.header != null) {
+        try writer.print("format: {d}.{d}\n", .{ trace.info.major, trace.info.minor });
+        try writer.print("compression: {s}\n", .{@tagName(trace.info.compression)});
+        switch (trace.info.digest) {
+            .none => try writer.writeAll("digest: none\n"),
+            .missing => try writer.writeAll("digest: sha256 missing\n"),
+            .verified, .mismatch => {
+                try writer.print("digest: sha256 {s} ", .{@tagName(trace.info.digest)});
+                if (trace.info.digest_value) |d| {
+                    for (d) |b| try writer.print("{x:0>2}", .{b});
+                }
+                try writer.writeAll("\n");
+            },
+        }
+        if (trace.info.major == 2 and trace.info.digest == .verified) {
+            try writer.print("stored_bytes: {d}\n", .{trace.info.stored_len});
+            try writer.print("uncompressed_bytes: {d}\n", .{trace.info.uncompressed_len});
+        }
     }
     const has_terminal = trace.terminal != null;
     try writer.print("chunks: {d} (event_chunks: {d}, terminal: {s})\n", .{

@@ -18,6 +18,7 @@ pub const record = run.record;
 pub const replay = run.replay;
 pub const verify = run.verify;
 pub const encode = run.encode;
+pub const encodeVersion = run.encodeVersion;
 pub const Verdict = run.Verdict;
 
 test {
