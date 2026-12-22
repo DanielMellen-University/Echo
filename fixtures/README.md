@@ -1,6 +1,6 @@
 # Shared fixtures
 
-These files pin the Echo v1 format and replay results before the codec, replay, and CLI are written. They were produced by `tools/gen_fixtures.py`, an independent encoder in Python that does not share code with the Zig implementation.
+These files pin the Echo v1 format and replay results. They were produced by `tools/gen_fixtures.py`, an independent encoder in Python that does not share code with the Zig implementation.
 
 Every `.echo` file has a hex dump beside it (`.echo.hex`) and a JSON file (`.json`) with the expected status, reason, and decoded values. Chunk CRCs in the JSON files were computed by the Python encoder.
 
