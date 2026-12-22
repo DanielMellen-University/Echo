@@ -121,3 +121,45 @@ test "every single bit flip in a format 2.0 trace is corrupt, including the smal
         for (0..v2.len) |i| for (0..8) |bit| try expectCorruptFlip(gpa, v2, i, @intCast(bit));
     }
 }
+
+test "every proper prefix of a format 2.0 trace is incomplete or a short header" {
+    const gpa = std.testing.allocator;
+    const v2 = try seededV2(gpa);
+    defer gpa.free(v2);
+    for (0..v2.len) |cut| {
+        var t = try format.read(gpa, v2[0..cut]);
+        defer t.deinit(gpa);
+        if (cut < 12) {
+            // Too short to tell the format, reported like a short format 1.0 header.
+            try std.testing.expectEqual(format.Reason.short_file_header, t.reason);
+        } else {
+            if (t.status != .incomplete) std.debug.print("prefix {d}: {s} {s}\n", .{ cut, @tagName(t.status), @tagName(t.reason) });
+            try std.testing.expectEqual(format.Status.incomplete, t.status);
+        }
+    }
+}
+
+test "a format 2.0 trace cut inside its footer is incomplete" {
+    const gpa = std.testing.allocator;
+    const v2 = try seededV2(gpa);
+    defer gpa.free(v2);
+    for ([_]usize{ 1, 4, 20, 36, 52, 55 }) |drop| {
+        var t = try format.read(gpa, v2[0 .. v2.len - drop]);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(format.Status.incomplete, t.status);
+        try std.testing.expectEqual(format.reader.DigestStatus.missing, t.info.digest);
+    }
+}
+
+test "bytes after the footer of a format 2.0 trace are corrupt" {
+    const gpa = std.testing.allocator;
+    const v2 = try seededV2(gpa);
+    defer gpa.free(v2);
+    const b = try std.mem.concat(gpa, u8, &.{ v2, "xyz" });
+    defer gpa.free(b);
+    var t = try format.read(gpa, b);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(format.Status.corrupt, t.status);
+    try std.testing.expectEqual(format.Reason.trailing_bytes, t.reason);
+    try std.testing.expectEqual(@as(?usize, v2.len), t.first_bad_offset);
+}
