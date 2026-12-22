@@ -83,9 +83,18 @@ python3 tools/gen_fixtures.py
 git diff --exit-code fixtures
 ```
 
+## Trace formats
+
+Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chunk stream with deflate and ends with a SHA-256 digest of the whole file, so any single bit change in the file is reported as corrupt. `record` writes format 1.0 unless `--format 2` is given, and `inspect` shows the format version, compression, and digest of a trace. Format 1.0 traces recorded by earlier versions stay readable. See the Format 2.0 section of [DESIGN.md](DESIGN.md).
+
+```sh
+./zig-out/bin/echo record --out compact.echo --format 2
+./zig-out/bin/echo inspect compact.echo
+./zig-out/bin/echo compare clean.echo compact.echo
+```
+
 ## Out of v1
 
-- Compression and a whole-file digest.
 - Floating-point simulation or a canonical float encoding.
 - A Relic runner, bytecode format, or sandbox.
 - Replaying arbitrary programs, OS calls, or thread schedules.
