@@ -65,6 +65,24 @@ pub fn run(
     out: anytype,
     err: anytype,
 ) !u8 {
+    return dispatch(gpa, io, argv, version_str, out, err) catch |e| {
+        if (e == error.OutOfMemory) {
+            // Report OOM without allocating. Exit 5 covers I/O and resource errors.
+            err.writeAll("echo: out of memory\n") catch {};
+            return exit.io_error;
+        }
+        return e;
+    };
+}
+
+fn dispatch(
+    gpa: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    version_str: []const u8,
+    out: anytype,
+    err: anytype,
+) !u8 {
     const cmd: []const u8 = if (argv.len > 1) argv[1] else "help";
     const rest: []const []const u8 = if (argv.len > 2) argv[2..] else &.{};
 
