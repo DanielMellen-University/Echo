@@ -232,7 +232,7 @@ The CLI in `src/cli/` exposes four trace commands plus `version` and `help`:
 - `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
 
 
-`record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 1.0.0 (trace format 1.0)`. `version` and `help` reject extra arguments with exit code 2.
+`record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 1.0.0 (trace format 1.0)`. `version` and `help` reject extra arguments with exit code 2. When a command runs out of memory, for example `record` with a very large `--jobs` or `--ticks`, or `replay` of a very large trace, it prints `echo: out of memory` and exits with code 5. `compare --transcript` reports the same instead of calling the transcript invalid.
 Exit codes:
 
 | Code | Meaning |
