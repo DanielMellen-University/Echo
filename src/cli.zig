@@ -69,6 +69,10 @@ pub fn run(
     const rest: []const []const u8 = if (argv.len > 2) argv[2..] else &.{};
 
     if (std.mem.eql(u8, cmd, "version") or std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-V")) {
+        if (rest.len > 0) {
+            try err.print("echo version: unexpected argument '{s}'\n", .{rest[0]});
+            return exit.usage;
+        }
         try out.print("echo {s} (trace format {d}.{d})\n", .{
             version_str,
             format.layout.format_major,
