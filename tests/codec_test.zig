@@ -315,3 +315,12 @@ test "v1 fixture bytes match the pinned SHA-256 digests" {
     }
     try std.testing.expectEqual(traces, found);
 }
+
+test "package version in build.zig.zon matches the library version" {
+    const gpa = std.testing.allocator;
+    const zon = try readFile(gpa, "build.zig.zon");
+    defer gpa.free(zon);
+    const want = try std.fmt.allocPrint(gpa, ".version = \"{s}\",", .{echo.version});
+    defer gpa.free(want);
+    try std.testing.expect(std.mem.indexOf(u8, zon, want) != null);
+}
