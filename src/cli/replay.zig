@@ -239,3 +239,33 @@ test "run writes transcript to file or stdout" {
     try std.testing.expectEqual(exit.ok, c_stdout);
     try std.testing.expectEqualStrings(file_text, out_buf.written());
 }
+
+test "run refuses a transcript path that names the input trace" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var rec = try replay_mod.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer rec.deinit();
+    const encoded = try replay_mod.encode(gpa, rec, 6);
+    defer gpa.free(encoded);
+
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/input.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    const dotted = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/./input.echo", .{tmp.sub_path});
+    defer gpa.free(dotted);
+    try fs.writeAll(io, path, encoded);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const code = try run(gpa, io, &.{ path, "--transcript", dotted }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.usage, code);
+    try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "names the input trace") != null);
+    const after = try fs.readAll(gpa, io, path);
+    defer gpa.free(after);
+    try std.testing.expectEqualSlices(u8, encoded, after);
+}
