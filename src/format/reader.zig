@@ -43,6 +43,37 @@ pub const Reason = enum {
     bad_terminal,
     /// A verified chunk whose type is neither events nor terminal.
     unknown_chunk_type,
+    /// Format 2.0: the whole file SHA-256 does not match the footer.
+    digest_mismatch,
+    /// Format 2.0: the footer lengths disagree with the file or the header
+    /// names a compression or digest this reader does not know.
+    bad_footer,
+    /// Format 2.0: the compressed chunk stream does not decode to the
+    /// length in the footer.
+    bad_compression,
+};
+
+pub const Compression = enum { none, deflate };
+
+pub const DigestStatus = enum {
+    /// Format 1.0 has no whole file digest.
+    none,
+    verified,
+    mismatch,
+    /// Format 2.0 whose footer is missing or damaged, so no digest was checked.
+    missing,
+};
+
+/// Format level facts about a trace, for inspection.
+pub const Info = struct {
+    major: u16 = 0,
+    minor: u16 = 0,
+    compression: Compression = .none,
+    digest: DigestStatus = .none,
+    /// Stored SHA-256 of a format 2.0 trace whose footer was read.
+    digest_value: ?[layout.digest_len]u8 = null,
+    stored_len: u64 = 0,
+    uncompressed_len: u64 = 0,
 };
 
 /// Running totals over the events of the verified chunks.
@@ -99,8 +130,12 @@ pub const Trace = struct {
     terminal: ?Terminal = null,
     /// End of the last verified chunk.
     verified_end_offset: usize = 0,
+    info: Info = .{},
+    /// Decompressed bytes that event payloads of a format 2.0 trace borrow.
+    owned: ?[]u8 = null,
 
     pub fn deinit(self: *Trace, gpa: Allocator) void {
+        if (self.owned) |o| gpa.free(o);
         self.chunks.deinit(gpa);
         self.events.deinit(gpa);
         self.* = undefined;
@@ -120,10 +155,30 @@ pub const Trace = struct {
 pub fn read(gpa: Allocator, data: []const u8) Allocator.Error!Trace {
     var t = Trace{};
     errdefer t.deinit(gpa);
+    if (try container_v2.detect(gpa, data, &t)) |v2| {
+        switch (v2) {
+            .done => {},
+            .body => |logical| {
+                t.owned = logical;
+                scan(gpa, logical, &t) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Stop => {},
+                };
+            },
+        }
+        return t;
+    }
     scan(gpa, data, &t) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Stop => {},
     };
+    if (t.header) |h| {
+        t.info.major = h.major;
+        t.info.minor = h.minor;
+    } else if (data.len >= 8 and std.mem.eql(u8, data[0..4], layout.file_magic)) {
+        t.info.major = bytes.readU16(data, 4);
+        t.info.minor = bytes.readU16(data, 6);
+    }
     return t;
 }
 
@@ -243,6 +298,7 @@ fn checkTerminal(t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: 
 }
 
 const writer = @import("writer.zig");
+const container_v2 = @import("v2read.zig");
 
 /// A small trace: two event chunks and the terminal chunk.
 fn sample(gpa: Allocator) ![]u8 {
