@@ -111,6 +111,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     };
 
     const data = fs.readAll(gpa, io, opts.path) catch |e| {
+        if (e == error.OutOfMemory) return e;
         try err.print("echo inspect: cannot read '{s}': {s}\n", .{ opts.path, @errorName(e) });
         return exit.io_error;
     };

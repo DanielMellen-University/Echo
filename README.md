@@ -7,6 +7,7 @@ The built-in demo is a seeded job queue. You record one run, replay it to confir
 - [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
 - [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
 - [BACKLOG.md](BACKLOG.md) tracks the v1 milestones.
+- [CHANGELOG.md](CHANGELOG.md) lists changes by release, and [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md) has the 1.0.0 release notes.
 
 ## What v1 includes
 
@@ -71,7 +72,7 @@ You can also inspect the checked-in incomplete and corrupt fixtures to see the r
 | 2 | Usage or argument error |
 | 3 | Incomplete trace |
 | 4 | Corrupt trace, schema mismatch, or invalid transcript |
-| 5 | I/O error |
+| 5 | I/O error or out of memory |
 
 ## Shared fixtures
 

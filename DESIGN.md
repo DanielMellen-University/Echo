@@ -231,6 +231,8 @@ The CLI in `src/cli/` exposes four trace commands plus `version` and `help`:
 - `echo replay <trace.echo> [--reverse-tie-at <tick>] [--transcript <path|->]` replays a complete schema 1.1 trace on the virtual clock, verifies it against the recorded trace, and reports either a match or the earliest mismatching tick with both checkpoint digests and tick records. Passing `--transcript -` writes the canonical transcript directly to stdout.
 - `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
 
+
+`record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 1.0.0 (trace format 1.0)`. `version` and `help` reject extra arguments with exit code 2. When a command runs out of memory, for example `record` with a very large `--jobs` or `--ticks`, or `replay` of a very large trace, it prints `echo: out of memory` and exits with code 5. `compare --transcript` reports the same instead of calling the transcript invalid.
 Exit codes:
 
 | Code | Meaning |
@@ -240,7 +242,7 @@ Exit codes:
 | 2 | Usage or argument error |
 | 3 | Incomplete trace |
 | 4 | Corrupt trace, schema mismatch, or invalid transcript |
-| 5 | I/O error |
+| 5 | I/O error or out of memory |
 
 ## Release check
 
@@ -253,3 +255,13 @@ Linux and Windows, on the same pinned Zig version, must produce byte identical t
 - A Relic runner, public bytecode format or verifier, and untrusted code isolation.
 - Transparent replay of arbitrary programs, OS calls, or thread schedules.
 - Live telemetry, network transport, hosted storage, and a viewer.
+
+
+## Compatibility
+
+Echo 1.0.0 writes and reads trace format 1.0, the layout described in this document.
+
+- Every trace written by Echo 1.0.0 has major version 1 and minor version 0 in the file header, and Echo 1.0.0 reads any trace with major version 1.
+- Traces written by earlier Echo builds use the same format 1.0 bytes. The shared fixtures in `fixtures/` are the reference for those bytes, and `fixtures/v1.sha256` pins their SHA-256 digests. `zig build test` fails if any pinned fixture changes.
+- Later Echo versions will add optional features, such as compression and a whole file digest, without changing the format 1.0 layout. Those versions will keep reading format 1.0 traces, so a trace recorded by 1.0.0 stays readable.
+- A change that format 1.0 readers cannot read would raise the major version, and a 1.0 reader rejects any other major version as corrupt (`unsupported_major`).

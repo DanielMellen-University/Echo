@@ -98,6 +98,13 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         .ok => |o| o,
     };
 
+    if (opts.transcript_path) |tpath| {
+        if (try fs.samePath(gpa, io, opts.out_path, tpath)) {
+            try err.print("echo record: --transcript '{s}' names the same file as --out\n", .{tpath});
+            return exit.usage;
+        }
+    }
+
     var rec = try replay.record(gpa, .{
         .seed = opts.seed,
         .ticks = opts.ticks,
@@ -224,4 +231,26 @@ test "run writes optional transcript file when requested" {
     defer gpa.free(got);
     try std.testing.expect(got.len > 0);
     try std.testing.expect(std.mem.startsWith(u8, got, "0 0 input "));
+}
+
+test "run refuses a transcript path that names the output trace" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/same.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    const dotted = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/./same.echo", .{tmp.sub_path});
+    defer gpa.free(dotted);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const code = try run(gpa, io, &.{ "--out", path, "--transcript", dotted }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.usage, code);
+    try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "names the same file as --out") != null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "same.echo", .{}));
 }
