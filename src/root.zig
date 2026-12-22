@@ -28,3 +28,9 @@ test {
     _ = replay;
     _ = cli;
 }
+
+test "version is 1.0.0 and the trace format is 1.0" {
+    try std.testing.expectEqualStrings("1.0.0", version);
+    try std.testing.expectEqual(@as(u16, 1), format_major);
+    try std.testing.expectEqual(@as(u16, 0), format_minor);
+}
