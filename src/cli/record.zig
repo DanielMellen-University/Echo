@@ -98,6 +98,13 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         .ok => |o| o,
     };
 
+    if (opts.transcript_path) |tpath| {
+        if (try fs.samePath(gpa, io, opts.out_path, tpath)) {
+            try err.print("echo record: --transcript '{s}' names the same file as --out\n", .{tpath});
+            return exit.usage;
+        }
+    }
+
     var rec = try replay.record(gpa, .{
         .seed = opts.seed,
         .ticks = opts.ticks,
