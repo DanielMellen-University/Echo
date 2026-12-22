@@ -81,7 +81,11 @@ pub fn run(
         return exit.ok;
     }
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
-        if (rest.len > 0) return printCommandHelp(rest[0], out, err);
+        if (rest.len > 1) {
+            try err.print("echo help: unexpected argument '{s}'\n", .{rest[1]});
+            return exit.usage;
+        }
+        if (rest.len == 1) return printCommandHelp(rest[0], out, err);
         try out.writeAll(usage);
         return exit.ok;
     }
