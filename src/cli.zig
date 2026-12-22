@@ -33,7 +33,7 @@ pub const usage =
     \\  2  Usage or argument error
     \\  3  Incomplete trace
     \\  4  Corrupt trace, schema mismatch, or invalid transcript
-    \\  5  I/O error
+    \\  5  I/O error or out of memory
     \\
     \\Run 'echo help <command>' or 'echo <command> --help' for command options.
     \\

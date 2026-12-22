@@ -72,7 +72,7 @@ You can also inspect the checked-in incomplete and corrupt fixtures to see the r
 | 2 | Usage or argument error |
 | 3 | Incomplete trace |
 | 4 | Corrupt trace, schema mismatch, or invalid transcript |
-| 5 | I/O error |
+| 5 | I/O error or out of memory |
 
 ## Shared fixtures
 
