@@ -124,6 +124,11 @@ test "dispatcher handles version, help, subcommand help, and unknown command" {
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo record") != null);
 
     err_buf.clearRetainingCapacity();
+    const c_help_extra = try run(gpa, io, &.{ "echo", "help", "record", "extra" }, "0.1.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.usage, c_help_extra);
+    try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "echo help: unexpected argument 'extra'") != null);
+
+    err_buf.clearRetainingCapacity();
     const c_extra = try run(gpa, io, &.{ "echo", "version", "extra" }, "0.1.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.usage, c_extra);
     try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "unexpected argument 'extra'") != null);
