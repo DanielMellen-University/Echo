@@ -12,7 +12,7 @@ Echo records the inputs and key outputs of a run, replays the run on a virtual c
 - Every variable length field has an explicit length.
 - No Zig structs, enum layouts, `usize` values, pointers, or native endian memory are written to disk.
 - Lengths and length arithmetic are checked before allocating or slicing.
-- Chunks are not compressed.
+- Chunks are not compressed in format 1.0. Format 2.0 compresses the whole chunk stream, see Format 2.0.
 
 ## File layout
 
@@ -265,3 +265,62 @@ Echo 1.0.0 writes and reads trace format 1.0, the layout described in this docum
 - Traces written by earlier Echo builds use the same format 1.0 bytes. The shared fixtures in `fixtures/` are the reference for those bytes, and `fixtures/v1.sha256` pins their SHA-256 digests. `zig build test` fails if any pinned fixture changes.
 - Later Echo versions will add optional features, such as compression and a whole file digest, without changing the format 1.0 layout. Those versions will keep reading format 1.0 traces, so a trace recorded by 1.0.0 stays readable.
 - A change that format 1.0 readers cannot read would raise the major version, and a 1.0 reader rejects any other major version as corrupt (`unsupported_major`).
+
+## Format 2.0
+
+Format 2.0 stores the same chunk stream as format 1.0, compressed, and ends with a footer that holds a SHA-256 digest of the whole file. The chunk, event, and terminal layouts are unchanged.
+
+### File layout
+
+```text
+file header (36 bytes or more)
+deflate stream of the format 1.0 chunk stream
+footer (56 bytes)
+```
+
+The chunk stream is everything a format 1.0 trace holds after its file header: the event chunks and the terminal chunk, byte for byte.
+
+### File header
+
+The header has the format 1.0 layout, with these fields changed:
+
+| Offset | Size | Field | Value in format 2.0 |
+| --- | --- | --- | --- |
+| 4 | 2 | major version | 2 |
+| 6 | 2 | minor version | 0 |
+| 10 | 2 | flags | bit 0 set, the format 2.0 container flag |
+| 26 | 2 | compression | 1, raw deflate |
+
+A file is read as format 2.0 when its header has major version 2 and flag bit 0 set, or when a footer with a matching digest is found. The second rule matters because a flipped bit can turn the version or flag fields into something else, and the digest still identifies the file. A file with major version 2 and flag bit 0 clear is not a format 2.0 trace, so fixtures/unsupported-major.echo stays corrupt (unsupported_major).
+
+### Compression
+
+The chunk stream is compressed with raw DEFLATE (RFC 1951), without a zlib or gzip wrapper, at the default level of the Zig standard library. The encoder is deterministic, so the same recording gives the same bytes on Linux and Windows. A reader requires the stream to decode to exactly the uncompressed length in the footer and to use every stored byte.
+
+### Footer (56 bytes)
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | start magic ECH2 (45 43 48 32) |
+| 4 | 8 | stored length, bytes of deflate stream |
+| 12 | 8 | uncompressed length of the chunk stream |
+| 20 | 32 | SHA-256 of every byte of the file except these 32 bytes |
+| 52 | 4 | end magic 2HCE (32 48 43 45) |
+
+Offsets are from the start of the footer. The digest covers the header, the deflate stream, and both footer magics and lengths.
+
+### Reading format 2.0
+
+1. Find a footer whose digest matches. The footer is looked for at the end of the file and, for trailing bytes, at earlier positions. A candidate footer is recognized when at least one of its two magics is present, so one flipped bit in a magic does not hide it.
+2. If a matching footer ends before the end of the file, the trace is corrupt (trailing_bytes).
+3. If a matching footer ends the file, check the header fields and the footer lengths, decompress, and read the chunk stream with the format 1.0 rules. A stream that does not decode is corrupt (bad_compression). An unknown compression id or a stored length that disagrees with the file is corrupt (bad_footer).
+4. If no matching footer exists and the file ends with a footer candidate, the digest fails and the trace is corrupt (digest_mismatch).
+5. Otherwise the footer is missing because the file was cut short, and the trace is incomplete (unverified_tail).
+
+A file shorter than 12 bytes cannot show its version and flags, so it is reported like a short format 1.0 header: corrupt (short_file_header).
+
+Because the digest covers every other byte, any single bit flip anywhere in a format 2.0 file makes it corrupt. Offsets reported for a format 2.0 trace are offsets in the file for header, digest, and footer problems. Chunk and event offsets, including the rebuilt index, are offsets in the decompressed format 1.0 image, which starts with the same header length.
+
+### Writing
+
+echo record writes format 1.0 by default. echo record --format 2 writes format 2.0. Readers accept both.
