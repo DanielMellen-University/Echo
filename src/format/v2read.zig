@@ -106,22 +106,21 @@ pub fn detect(gpa: Allocator, data: []const u8, t: *Trace) Allocator.Error!?Open
     if (data.len < layout.file_header_len) {
         return stop(t, .incomplete, .unverified_tail, 0);
     }
-    const header_len = bytes.readU16(data, 8);
-    if (header_len < layout.file_header_len or header_len > data.len) {
-        // Could be a damaged length or a cut. Without a digest, a cut file
-        // is the safer report only if the file is shorter than any header.
-        return stop(t, .corrupt, .short_file_header, 8);
-    }
-    t.header_len = header_len;
-    t.verified_end_offset = header_len;
-
-    if (data.len >= header_len + layout.footer_len) {
+    // The footer sits at the end of the file whatever the header length
+    // field says, so a damaged length cannot hide a digest mismatch.
+    if (data.len >= layout.file_header_len + layout.footer_len) {
         if (candidateAt(data, data.len)) |c| {
             t.info.digest = .mismatch;
             t.info.digest_value = footer_mod.Footer.decode(data[c.start..][0..layout.footer_len]).digest;
             return stop(t, .corrupt, .digest_mismatch, c.start + layout.footer_digest_offset);
         }
     }
+    const header_len = bytes.readU16(data, 8);
+    if (header_len < layout.file_header_len or header_len > data.len) {
+        return stop(t, .corrupt, .short_file_header, 8);
+    }
+    t.header_len = header_len;
+    t.verified_end_offset = header_len;
     return stop(t, .incomplete, .unverified_tail, header_len);
 }
 
