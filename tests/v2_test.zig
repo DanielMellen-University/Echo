@@ -163,3 +163,68 @@ test "bytes after the footer of a format 2.0 trace are corrupt" {
     try std.testing.expectEqual(format.Reason.trailing_bytes, t.reason);
     try std.testing.expectEqual(@as(?usize, v2.len), t.first_bad_offset);
 }
+
+const v1_fixtures = [_][]const u8{
+    "minimal-closed",
+    "seeded-jobqueue",
+    "unknown-optional",
+    "other-producer",
+    "truncated-header",
+    "truncated-payload",
+    "truncated-checksum",
+    "truncated-end_marker",
+    "missing-terminal",
+    "truncated-file-header",
+    "trailing-bytes",
+    "bad-checksum",
+    "bad-checksum-middle",
+    "unsupported-major",
+    "unknown-required",
+    "oversized-chunk",
+    "event-spill",
+    "event-count-mismatch",
+    "backwards-tick",
+    "duplicate-ordinal",
+};
+
+test "format 1.0 fixtures keep their classification and report no compression or digest" {
+    const gpa = std.testing.allocator;
+    for (v1_fixtures) |name| {
+        const path = try std.fmt.allocPrint(gpa, "fixtures/{s}.echo", .{name});
+        defer gpa.free(path);
+        const data = try readFile(gpa, path);
+        defer gpa.free(data);
+        var t = try format.read(gpa, data);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(format.reader.Compression.none, t.info.compression);
+        try std.testing.expectEqual(format.reader.DigestStatus.none, t.info.digest);
+        if (std.mem.eql(u8, name, "unsupported-major")) {
+            try std.testing.expectEqual(format.Status.corrupt, t.status);
+            try std.testing.expectEqual(format.Reason.unsupported_major, t.reason);
+        }
+        if (std.mem.eql(u8, name, "seeded-jobqueue")) {
+            try std.testing.expectEqual(format.Status.complete, t.status);
+            try std.testing.expectEqual(@as(u16, 1), t.info.major);
+        }
+    }
+}
+
+test "every valid format 1.0 fixture wraps as format 2.0 and reads back with the same events" {
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{ "minimal-closed", "seeded-jobqueue", "unknown-optional", "other-producer" }) |name| {
+        const path = try std.fmt.allocPrint(gpa, "fixtures/{s}.echo", .{name});
+        defer gpa.free(path);
+        const v1 = try readFile(gpa, path);
+        defer gpa.free(v1);
+        const v2 = try format.container.encodeV2(gpa, v1);
+        defer gpa.free(v2);
+        var a = try format.read(gpa, v1);
+        defer a.deinit(gpa);
+        var b = try format.read(gpa, v2);
+        defer b.deinit(gpa);
+        try std.testing.expectEqual(format.Status.complete, b.status);
+        try std.testing.expectEqual(a.events.items.len, b.events.items.len);
+        try std.testing.expectEqual(a.tally.events, b.tally.events);
+        try std.testing.expectEqual(a.terminal.?, b.terminal.?);
+    }
+}
