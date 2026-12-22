@@ -228,3 +228,52 @@ test "every valid format 1.0 fixture wraps as format 2.0 and reads back with the
         try std.testing.expectEqual(a.terminal.?, b.terminal.?);
     }
 }
+
+test "a format 2.0 trace replays and verifies like its format 1.0 source" {
+    const gpa = std.testing.allocator;
+    const v1 = try readFile(gpa, "fixtures/seeded-jobqueue.echo");
+    defer gpa.free(v1);
+    const v2 = try format.container.encodeV2(gpa, v1);
+    defer gpa.free(v2);
+    var t = try format.read(gpa, v2);
+    defer t.deinit(gpa);
+    var verdict = try echo.replay.verify(gpa, &t, .{});
+    defer verdict.deinit();
+    try std.testing.expect(verdict.mismatch() == null);
+
+    var diverged = try echo.replay.verify(gpa, &t, .{ .reverse_tie_at = 6 });
+    defer diverged.deinit();
+    try std.testing.expectEqual(@as(u64, 6), diverged.mismatch().?.tick);
+}
+
+test "recordings compare equal across format 1.0 and format 2.0" {
+    const gpa = std.testing.allocator;
+    var clean = try echo.replay.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer clean.deinit();
+    var div = try echo.replay.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8, .reverse_tie_at = 6 });
+    defer div.deinit();
+
+    const clean1 = try echo.replay.encodeVersion(gpa, clean, 6, 1);
+    defer gpa.free(clean1);
+    const clean2 = try echo.replay.encodeVersion(gpa, clean, 6, 2);
+    defer gpa.free(clean2);
+    const div2 = try echo.replay.encodeVersion(gpa, div, 6, 2);
+    defer gpa.free(div2);
+    try std.testing.expect(!std.mem.eql(u8, clean1, clean2));
+
+    var a = try format.read(gpa, clean1);
+    defer a.deinit(gpa);
+    var b = try format.read(gpa, clean2);
+    defer b.deinit(gpa);
+    var d = try format.read(gpa, div2);
+    defer d.deinit(gpa);
+    var ra = try echo.replay.run.fromTrace(gpa, &a);
+    defer ra.deinit();
+    var rb = try echo.replay.run.fromTrace(gpa, &b);
+    defer rb.deinit();
+    var rd = try echo.replay.run.fromTrace(gpa, &d);
+    defer rd.deinit();
+    try std.testing.expect(echo.replay.firstMismatch(ra.items(), rb.items()) == null);
+    const m = echo.replay.firstMismatch(ra.items(), rd.items()).?;
+    try std.testing.expectEqual(@as(u64, 6), m.tick);
+}
