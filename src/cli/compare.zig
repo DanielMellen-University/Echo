@@ -104,12 +104,14 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     };
 
     const exp_bytes = fs.readAll(gpa, io, opts.expected_path) catch |e| {
+        if (e == error.OutOfMemory) return e;
         try err.print("echo compare: cannot read '{s}': {s}\n", .{ opts.expected_path, @errorName(e) });
         return exit.io_error;
     };
     defer gpa.free(exp_bytes);
 
     const act_bytes = fs.readAll(gpa, io, opts.actual_path) catch |e| {
+        if (e == error.OutOfMemory) return e;
         try err.print("echo compare: cannot read '{s}': {s}\n", .{ opts.actual_path, @errorName(e) });
         return exit.io_error;
     };
