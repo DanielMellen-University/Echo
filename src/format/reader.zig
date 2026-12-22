@@ -159,11 +159,17 @@ pub fn read(gpa: Allocator, data: []const u8) Allocator.Error!Trace {
         switch (v2) {
             .done => {},
             .body => |logical| {
+                const v2_header = t.header;
+                const file_len = data.len;
                 t.owned = logical;
                 scan(gpa, logical, &t) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Stop => {},
                 };
+                // Report the header as stored, and the end of the verified
+                // file when the whole chunk stream checked out.
+                if (v2_header) |h| t.header = h;
+                if (t.status == .complete) t.verified_end_offset = file_len;
             },
         }
         return t;

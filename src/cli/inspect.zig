@@ -66,8 +66,8 @@ pub fn writeSummary(writer: anytype, trace: *const format.Trace) !void {
         try writer.print(
             "header: version={d}.{d} len={d} producer={d}.{d} schema={d}.{d} tick_unit={d} seed={d}\n",
             .{
-                h.major,
-                h.minor,
+                if (trace.info.major != 0) trace.info.major else h.major,
+                if (trace.info.major != 0) trace.info.minor else h.minor,
                 trace.header_len,
                 h.producer_id,
                 h.producer_version,
