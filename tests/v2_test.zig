@@ -66,3 +66,58 @@ test "format 2.0 output is deterministic" {
     defer gpa.free(b);
     try std.testing.expectEqualSlices(u8, a, b);
 }
+
+fn expectCorruptFlip(gpa: std.mem.Allocator, data: []const u8, offset: usize, bit: u3) !void {
+    const b = try gpa.dupe(u8, data);
+    defer gpa.free(b);
+    b[offset] ^= @as(u8, 1) << bit;
+    var t = try format.read(gpa, b);
+    defer t.deinit(gpa);
+    if (t.status != .corrupt) {
+        std.debug.print("flip at {d} bit {d} gave {s} {s}\n", .{ offset, bit, @tagName(t.status), @tagName(t.reason) });
+        return error.FlipNotCorrupt;
+    }
+}
+
+test "a single bit flip in the header of a format 2.0 trace is corrupt" {
+    const gpa = std.testing.allocator;
+    const v2 = try seededV2(gpa);
+    defer gpa.free(v2);
+    for (0..36) |i| for (0..8) |bit| try expectCorruptFlip(gpa, v2, i, @intCast(bit));
+}
+
+test "a single bit flip in the compressed body of a format 2.0 trace is corrupt" {
+    const gpa = std.testing.allocator;
+    const v2 = try seededV2(gpa);
+    defer gpa.free(v2);
+    const body_end = v2.len - 56;
+    try std.testing.expect(body_end > 36);
+    for (36..body_end) |i| for (0..8) |bit| try expectCorruptFlip(gpa, v2, i, @intCast(bit));
+}
+
+test "a single bit flip in the footer of a format 2.0 trace is corrupt" {
+    const gpa = std.testing.allocator;
+    const v2 = try seededV2(gpa);
+    defer gpa.free(v2);
+    for (v2.len - 56..v2.len) |i| for (0..8) |bit| try expectCorruptFlip(gpa, v2, i, @intCast(bit));
+
+    // A flipped digest byte is reported as a digest mismatch.
+    const b = try gpa.dupe(u8, v2);
+    defer gpa.free(b);
+    b[v2.len - 56 + 20] ^= 0x80;
+    var t = try format.read(gpa, b);
+    defer t.deinit(gpa);
+    try std.testing.expectEqual(format.Reason.digest_mismatch, t.reason);
+    try std.testing.expectEqual(format.reader.DigestStatus.mismatch, t.info.digest);
+}
+
+test "every single bit flip in a format 2.0 trace is corrupt, including the smallest trace" {
+    const gpa = std.testing.allocator;
+    const m1 = try readFile(gpa, "fixtures/minimal-closed.echo");
+    defer gpa.free(m1);
+    const traces = [_][]u8{ try seededV2(gpa), try format.container.encodeV2(gpa, m1) };
+    defer for (traces) |x| gpa.free(x);
+    for (traces) |v2| {
+        for (0..v2.len) |i| for (0..8) |bit| try expectCorruptFlip(gpa, v2, i, @intCast(bit));
+    }
+}
