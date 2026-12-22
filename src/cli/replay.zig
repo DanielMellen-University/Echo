@@ -78,6 +78,13 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         .ok => |o| o,
     };
 
+    if (opts.transcript_path) |tpath| {
+        if (!std.mem.eql(u8, tpath, "-") and try fs.samePath(gpa, io, opts.path, tpath)) {
+            try err.print("echo replay: --transcript '{s}' names the input trace\n", .{tpath});
+            return exit.usage;
+        }
+    }
+
     const data = fs.readAll(gpa, io, opts.path) catch |e| {
         try err.print("echo replay: cannot read '{s}': {s}\n", .{ opts.path, @errorName(e) });
         return exit.io_error;
