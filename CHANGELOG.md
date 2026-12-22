@@ -21,6 +21,8 @@ First stable release. Echo records seeded job queue runs as binary traces, inspe
 
 - `echo record` and `echo replay` now refuse a `--transcript` path that names the trace file, instead of overwriting the trace with transcript text and exiting 0.
 - `echo version` and `echo help` now reject extra arguments with exit code 2.
+- Running out of memory, for example `echo record --ticks 2 --jobs 4294967295` or a very large `--ticks`, now prints `echo: out of memory` and exits with code 5, instead of printing a stack trace and exiting with code 1. The same applies to `inspect`, `replay`, and `compare`.
+- `echo compare --transcript` now reports out of memory with exit code 5, instead of calling the transcript invalid with exit code 4.
 
 ### Compatibility
 
