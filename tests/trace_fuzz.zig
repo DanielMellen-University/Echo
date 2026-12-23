@@ -475,3 +475,25 @@ test "all five mutation sequences are deterministic for a fixed seed" {
         }
     }
 }
+
+test "format 2 recovery keeps the verified end before ordinary trailing data" {
+    const ally = std.testing.allocator;
+    const plain = try loadFixture("fixtures/minimal-closed.echo");
+    defer ally.free(plain);
+    const encoded = try format.container.encodeV2(ally, plain);
+    defer ally.free(encoded);
+    // Tiny synthetic trailer with text that resembles footer delimiters.
+    // Only the original fixture's footer is valid.
+    const appended = try std.mem.concat(ally, u8, &.{
+        encoded,                        "notes: ",          format.layout.footer_start_magic, " and ",
+        format.layout.footer_end_magic, " shown as labels",
+    });
+    defer ally.free(appended);
+    var trace = try format.read(ally, appended);
+    defer trace.deinit(ally);
+    try std.testing.expectEqual(format.Status.corrupt, trace.status);
+    try std.testing.expectEqual(format.Reason.trailing_bytes, trace.reason);
+    try std.testing.expectEqual(@as(?usize, encoded.len), trace.first_bad_offset);
+    try std.testing.expectEqual(format.reader.DigestStatus.verified, trace.info.digest);
+    try std.testing.expectEqual(@as(usize, 0), trace.chunks.items.len);
+}

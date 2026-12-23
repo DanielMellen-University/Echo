@@ -48,15 +48,42 @@ fn candidateAt(data: []const u8, end: usize) ?Candidate {
     return .{ .start = start, .intact = s and e };
 }
 
-fn digestMatches(data: []const u8, start: usize) bool {
-    const stored = data[start + layout.footer_digest_offset ..][0..layout.digest_len];
+/// The context has consumed the bytes preceding this candidate's digest field.
+fn finishCandidate(data: []const u8, start: usize, prefix: footer_mod.Sha256) bool {
+    const digest_start = start + layout.footer_digest_offset;
+    const stored = data[digest_start..][0..layout.digest_len];
     const end = start + layout.footer_len;
-    var h = footer_mod.Sha256.init(.{});
-    h.update(data[0 .. start + layout.footer_digest_offset]);
-    h.update(data[start + layout.footer_digest_offset + layout.digest_len .. end]);
+    var hash = prefix;
+    hash.update(data[digest_start + layout.digest_len .. end]);
     var got: [layout.digest_len]u8 = undefined;
-    h.final(&got);
+    hash.final(&got);
     return std.mem.eql(u8, stored, &got);
+}
+
+/// Prefer a verified footer at EOF. In recovery, reuse the running hash of
+/// the unmodified prefix so each input byte joins the shared hash once.
+/// Finishing a candidate adds only its fixed-width tail to a copied state.
+fn findVerifiedFooter(data: []const u8) ?usize {
+    const first_end = layout.footer_len + 12;
+    if (data.len < first_end) return null;
+
+    if (candidateAt(data, data.len)) |c| {
+        var prefix = footer_mod.Sha256.init(.{});
+        prefix.update(data[0 .. c.start + layout.footer_digest_offset]);
+        if (finishCandidate(data, c.start, prefix)) return c.start;
+    }
+
+    var prefix = footer_mod.Sha256.init(.{});
+    var hashed_until: usize = 0;
+    var verified: ?usize = null;
+    for (first_end..data.len) |end| {
+        const c = candidateAt(data, end) orelse continue;
+        const digest_start = c.start + layout.footer_digest_offset;
+        prefix.update(data[hashed_until..digest_start]);
+        hashed_until = digest_start;
+        if (finishCandidate(data, c.start, prefix)) verified = c.start;
+    }
+    return verified;
 }
 
 fn stop(t: *Trace, status: reader.Status, reason: reader.Reason, offset: usize) ?Opened {
@@ -70,21 +97,8 @@ fn stop(t: *Trace, status: reader.Status, reason: reader.Reason, offset: usize) 
 pub fn detect(gpa: Allocator, data: []const u8, t: *Trace) Allocator.Error!?Opened {
     const says_v2 = headerSaysV2(data);
 
-    // A footer with a matching digest anywhere identifies a format 2.0 file
-    // even when its header was damaged.
-    var verified: ?usize = null;
-    if (data.len >= layout.footer_len + 12) {
-        var end = data.len;
-        while (end >= layout.footer_len + 12) : (end -= 1) {
-            if (candidateAt(data, end)) |c| {
-                if (digestMatches(data, c.start)) {
-                    verified = c.start;
-                    break;
-                }
-            }
-            if (end == layout.footer_len + 12) break;
-        }
-    }
+    // A verified footer can identify format 2.0 despite a damaged header.
+    const verified = findVerifiedFooter(data);
 
     if (!says_v2 and verified == null) return null;
 
