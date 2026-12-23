@@ -63,7 +63,7 @@ pub const help_lines = [_][]const u8{
     "m              jump to first mismatching tick",
     "Enter, d       event detail",
     "?              this help",
-    "Esc            back",
+    "Esc            back, or quit from the list",
     "q, Ctrl-C      quit",
 };
 

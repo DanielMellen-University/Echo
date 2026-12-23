@@ -63,10 +63,80 @@ pub const State = struct {
         }
     }
 
+    fn pageBy(self: *State, model: Model, pages: isize) void {
+        const rows: isize = @intCast(@max(self.page_rows, 1));
+        self.moveBy(model, pages * rows);
+    }
+
+    fn halfPageBy(self: *State, model: Model, direction: isize) void {
+        const rows: isize = @intCast(@max(self.page_rows / 2, 1));
+        self.moveBy(model, direction * rows);
+    }
+
+    fn jumpToIndex(self: *State, index: ?usize) void {
+        if (index) |i| {
+            self.cursor = i;
+            self.ensureVisible();
+        }
+    }
+
+    /// Jumps to the first event at the mismatch tick. When only the
+    /// other trace has that tick, lands on the first later event, or
+    /// the last event when the divergence is past the end.
+    fn jumpToMismatch(self: *State, model: Model) void {
+        const tick = model.mismatch_tick orelse return;
+        if (model.mismatchIndex()) |i| {
+            self.jumpToIndex(i);
+            return;
+        }
+        for (model.events(), 0..) |te, i| {
+            if (te.event.tick > tick) {
+                self.jumpToIndex(i);
+                return;
+            }
+        }
+        self.handleKey(model, .end);
+    }
+
     pub fn handleKey(self: *State, model: Model, key: Key) void {
+        if (key == .quit) {
+            self.quit = true;
+            return;
+        }
+        if (self.mode != .browse) {
+            switch (key) {
+                .escape => self.mode = .browse,
+                .help => self.mode = if (self.mode == .help) .browse else .help,
+                .detail => self.mode = if (self.mode == .detail) .browse else .detail,
+                // In detail, movement steps through events one detail
+                // at a time. In help, movement keys do nothing.
+                .down, .up, .page_down, .page_up, .half_down, .half_up, .home, .end, .next_tick, .prev_tick, .mismatch => {
+                    if (self.mode == .detail) self.moveInBrowse(model, key);
+                },
+                else => {},
+            }
+            self.clamp(model);
+            return;
+        }
+        switch (key) {
+            .help => self.mode = .help,
+            .detail => {
+                if (!model.isEmpty()) self.mode = .detail;
+            },
+            .escape => self.quit = true,
+            else => self.moveInBrowse(model, key),
+        }
+        self.clamp(model);
+    }
+
+    fn moveInBrowse(self: *State, model: Model, key: Key) void {
         switch (key) {
             .down => self.moveBy(model, 1),
             .up => self.moveBy(model, -1),
+            .page_down => self.pageBy(model, 1),
+            .page_up => self.pageBy(model, -1),
+            .half_down => self.halfPageBy(model, 1),
+            .half_up => self.halfPageBy(model, -1),
             .home => {
                 self.cursor = 0;
                 self.top = 0;
@@ -76,10 +146,11 @@ pub const State = struct {
                 if (count > 0) self.cursor = count - 1;
                 self.ensureVisible();
             },
-            .quit => self.quit = true,
+            .next_tick => self.jumpToIndex(model.nextTickIndex(self.cursor)),
+            .prev_tick => self.jumpToIndex(model.prevTickIndex(self.cursor)),
+            .mismatch => self.jumpToMismatch(model),
             else => {},
         }
-        self.clamp(model);
     }
 };
 
@@ -175,4 +246,105 @@ test "unknown keys do not move the cursor" {
     state.handleKey(model, .unknown);
     try std.testing.expectEqual(@as(usize, 2), state.cursor);
     try std.testing.expectEqual(Mode.browse, state.mode);
+}
+
+test "page and half page moves cover page_rows events" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const model = try testModel(arena.allocator(), 100);
+
+    var state = State{ .page_rows = 10 };
+    state.handleKey(model, .page_down);
+    try std.testing.expectEqual(@as(usize, 10), state.cursor);
+    state.handleKey(model, .half_down);
+    try std.testing.expectEqual(@as(usize, 15), state.cursor);
+    state.handleKey(model, .half_up);
+    try std.testing.expectEqual(@as(usize, 10), state.cursor);
+    state.handleKey(model, .page_up);
+    try std.testing.expectEqual(@as(usize, 0), state.cursor);
+    for (0..20) |_| state.handleKey(model, .page_down);
+    try std.testing.expectEqual(@as(usize, 99), state.cursor);
+}
+
+test "tick keys jump between tick starts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Two events per tick: ticks 0, 0, 1, 1, 2, 2, ...
+    const model = try testModel(arena.allocator(), 12);
+
+    var state = State{};
+    state.handleKey(model, .next_tick);
+    try std.testing.expectEqual(@as(usize, 2), state.cursor);
+    state.handleKey(model, .down);
+    try std.testing.expectEqual(@as(usize, 3), state.cursor);
+    state.handleKey(model, .next_tick);
+    try std.testing.expectEqual(@as(usize, 4), state.cursor);
+    state.handleKey(model, .prev_tick);
+    try std.testing.expectEqual(@as(usize, 2), state.cursor);
+    state.handleKey(model, .prev_tick);
+    try std.testing.expectEqual(@as(usize, 0), state.cursor);
+    state.handleKey(model, .prev_tick);
+    try std.testing.expectEqual(@as(usize, 0), state.cursor);
+}
+
+test "mismatch key jumps to the divergence and nowhere without one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var model = try testModel(arena.allocator(), 12);
+
+    var state = State{ .cursor = 9 };
+    state.handleKey(model, .mismatch);
+    try std.testing.expectEqual(@as(usize, 9), state.cursor);
+
+    model.mismatch_tick = 2;
+    state.handleKey(model, .mismatch);
+    try std.testing.expectEqual(@as(usize, 4), state.cursor);
+
+    // A mismatch past the last tick lands on the last event.
+    model.mismatch_tick = 99;
+    state.cursor = 0;
+    state.handleKey(model, .mismatch);
+    try std.testing.expectEqual(@as(usize, 11), state.cursor);
+}
+
+test "help and detail modes toggle and escape returns to the list" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const model = try testModel(arena.allocator(), 6);
+
+    var state = State{};
+    state.handleKey(model, .help);
+    try std.testing.expectEqual(Mode.help, state.mode);
+    state.handleKey(model, .down);
+    try std.testing.expectEqual(@as(usize, 0), state.cursor);
+    state.handleKey(model, .help);
+    try std.testing.expectEqual(Mode.browse, state.mode);
+
+    state.handleKey(model, .detail);
+    try std.testing.expectEqual(Mode.detail, state.mode);
+    state.handleKey(model, .down);
+    try std.testing.expectEqual(@as(usize, 1), state.cursor);
+    try std.testing.expectEqual(Mode.detail, state.mode);
+    state.handleKey(model, .escape);
+    try std.testing.expectEqual(Mode.browse, state.mode);
+    try std.testing.expect(!state.quit);
+
+    state.handleKey(model, .detail);
+    state.handleKey(model, .detail);
+    try std.testing.expectEqual(Mode.browse, state.mode);
+    state.handleKey(model, .escape);
+    try std.testing.expect(state.quit);
+}
+
+test "detail does not open on an empty trace and quit works in help" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const model = try testModel(arena.allocator(), 0);
+
+    var state = State{};
+    state.handleKey(model, .detail);
+    try std.testing.expectEqual(Mode.browse, state.mode);
+    state.handleKey(model, .help);
+    state.handleKey(model, .quit);
+    try std.testing.expect(state.quit);
 }
