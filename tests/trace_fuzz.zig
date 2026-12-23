@@ -289,3 +289,63 @@ test "unrelated short data terminates with bounded diagnostics" {
         }
     }
 }
+
+const Mutation = enum {
+    sparse,
+};
+
+const mutation_rounds = 32;
+const fixed_seed: u64 = 0x4543484f_0000ec08;
+
+// A fixed number of generator draws per edit, without rejection loops.
+fn choose(rng: *echo.SplitMix64, count: usize) usize {
+    std.debug.assert(count > 0);
+    return @intCast(rng.next() % count);
+}
+
+fn mutate(dst: []u8, bytes: []const u8, kind: Mutation, rng: *echo.SplitMix64) []const u8 {
+    @memcpy(dst[0..bytes.len], bytes);
+    return switch (kind) {
+        .sparse => sparse(dst[0..bytes.len], rng),
+    };
+}
+
+fn sparse(bytes: []u8, rng: *echo.SplitMix64) []const u8 {
+    if (bytes.len == 0) return bytes;
+    const edits = 1 + choose(rng, 6);
+    for (0..edits) |_| {
+        const offset = choose(rng, bytes.len);
+        bytes[offset] ^= @as(u8, 1) << @as(u3, @intCast(choose(rng, 8)));
+    }
+    return bytes;
+}
+
+fn runMutationMatrix(kind: Mutation) !void {
+    const ally = std.testing.allocator;
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var scratch: [max_fixture_bytes]u8 = undefined;
+    for (seeds, 0..) |seed, seed_index| {
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        for ([_]u16{ 1, 2 }) |major| {
+            if (major == 2 and seed.status != .complete) continue;
+            const corpus = try Corpus.init(bytes, major);
+            defer corpus.deinit();
+            if (corpus.bytes.len > scratch.len) return error.OverBudgetFixture;
+            const seed_value = fixed_seed ^ (@as(u64, major) << 32) ^ @as(u64, seed_index);
+            var rng = echo.SplitMix64.init(seed_value);
+            for (0..mutation_rounds) |round| {
+                errdefer std.debug.print("seed={x} fixture={s} v{d} edit={s} round={d}\n", .{
+                    seed_value, seed.path, major, @tagName(kind), round,
+                });
+                const mutated = mutate(&scratch, corpus.bytes, kind, &rng);
+                try harness.check(mutated, null);
+            }
+        }
+    }
+}
+
+test "seeded sparse edits exercise v1 and v2 fixture variants" {
+    try runMutationMatrix(.sparse);
+}
