@@ -53,6 +53,19 @@ const Harness = struct {
         try checkEventBoundaries(bytes, &trace);
         try checkTallyAndOrder(&trace);
     }
+
+    fn checkStatusNotComplete(self: Harness, bytes: []const u8) !void {
+        if (bytes.len > max_fixture_bytes) return error.OverBudgetCase;
+        var budget = std.heap.FixedBufferAllocator.init(self.backing);
+        const ally = budget.allocator();
+        var trace = try format.read(ally, bytes);
+        defer trace.deinit(ally);
+        try std.testing.expect(trace.status != .complete);
+        try checkClassification(bytes.len, &trace);
+        try checkChunkBoundaries(bytes, &trace);
+        try checkEventBoundaries(bytes, &trace);
+        try checkTallyAndOrder(&trace);
+    }
 };
 
 fn checkClassification(file_len: usize, trace: *const format.Trace) !void {
@@ -179,6 +192,25 @@ test "v1 strict prefixes never masquerade as a complete trace" {
             errdefer std.debug.print("v1 prefix: {s} length={d}\\n", .{ seed.path, n });
             const expected: format.Status = if (n < format.layout.file_header_len) .corrupt else .incomplete;
             try harness.check(bytes[0..n], expected);
+        }
+    }
+}
+
+test "v2 strict prefixes never verify as a complete trace" {
+    const ally = std.testing.allocator;
+    var harness = try Harness.init();
+    defer harness.deinit();
+    for (seeds) |seed| {
+        if (seed.status != .complete) continue;
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        const encoded = try format.container.encodeV2(ally, bytes);
+        defer ally.free(encoded);
+        for (0..encoded.len) |n| {
+            errdefer std.debug.print("v2 prefix: {s} length={d}\n", .{ seed.path, n });
+            // Leading prefixes lack the format selector and use the v1 short-file decision.
+            // Later cuts may end with a partial footer and legitimately be corrupt.
+            try harness.checkStatusNotComplete(encoded[0..n]);
         }
     }
 }
