@@ -71,6 +71,7 @@ button:disabled, input:disabled { opacity: .56; }
 .events td:first-child { font-variant-numeric: tabular-nums; }
 .events .hex { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; color: var(--subtle); overflow-wrap: anywhere; min-width: 4rem; }
 .events small { white-space: normal; }
+.events .tick-start td { border-top: 1px solid #405972; }
 .events .checkpoint td:nth-child(3) { color: var(--mint); font-weight: 650; }
 .events .mismatch { background: #392e24; }
 .events .mismatch td:first-child { box-shadow: inset 3px 0 var(--amber); color: var(--amber); font-weight: 700; }

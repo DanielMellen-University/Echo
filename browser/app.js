@@ -90,9 +90,12 @@
 
     function renderEvents(events) {
       const fragment = document.createDocumentFragment();
+      let previousTick = null;
       for (const event of events) {
         const row = document.createElement("tr");
         row.dataset.tick = event.tick;
+        if (event.tick !== previousTick) row.classList.add("tick-start");
+        previousTick = event.tick;
         if (event.class === "checkpoint") row.classList.add("checkpoint");
         const values = [
           event.tick,
@@ -117,6 +120,8 @@
         fragment.append(row);
       }
       rows.replaceChildren(fragment);
+      const viewport = rows.closest(".event-scroll");
+      viewport.scrollTop = 0;
       markRows();
     }
 
@@ -228,7 +233,14 @@
     return {
       isComplete: () => summary?.status === "complete",
       hasTrace: () => summary !== null,
-      jump: show,
+      async jump(index) {
+        await show(index);
+        const row = rows.querySelector("tr.mismatch");
+        if (!row) return;
+        const viewport = rows.closest(".event-scroll");
+        const local = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
+        viewport.scrollTop = Math.max(0, local - viewport.clientHeight / 3);
+      },
       highlight(tick) {
         highlight = tick;
         markRows();
