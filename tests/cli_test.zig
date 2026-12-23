@@ -53,6 +53,7 @@ test "version, help, subcommand help, and unknown command" {
     try std.testing.expect(std.mem.indexOf(u8, help.stdout, "inspect") != null);
     try std.testing.expect(std.mem.indexOf(u8, help.stdout, "replay") != null);
     try std.testing.expect(std.mem.indexOf(u8, help.stdout, "compare") != null);
+    try std.testing.expect(std.mem.indexOf(u8, help.stdout, "view") != null);
 
     var sub_help = try runEcho(gpa, &.{ "compare", "--help" });
     defer sub_help.deinit(gpa);
@@ -397,4 +398,76 @@ test "damaged and cut format 2.0 traces exit 4 and 3 from inspect and replay" {
     var cb = try runEcho(gpa, &.{ "compare", v2, bad_path });
     defer cb.deinit(gpa);
     try std.testing.expectEqual(@as(u8, 4), cb.code);
+}
+
+test "view prints a static listing through pipes and marks divergence" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const clean = try tmpFile(gpa, &tmp.sub_path, "clean.echo");
+    defer gpa.free(clean);
+    const diverged = try tmpFile(gpa, &tmp.sub_path, "diverged.echo");
+    defer gpa.free(diverged);
+    const compact = try tmpFile(gpa, &tmp.sub_path, "compact.echo");
+    defer gpa.free(compact);
+
+    var rec = try runEcho(gpa, &.{ "record", "--out", clean });
+    defer rec.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), rec.code);
+    var rec_div = try runEcho(gpa, &.{ "record", "--out", diverged, "--reverse-tie-at", "6" });
+    defer rec_div.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), rec_div.code);
+    var rec_v2 = try runEcho(gpa, &.{ "record", "--out", compact, "--format", "2" });
+    defer rec_v2.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), rec_v2.code);
+
+    // The test harness pipes stdout, so view must print the static
+    // listing instead of waiting for keys.
+    var view = try runEcho(gpa, &.{ "view", clean });
+    defer view.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), view.code);
+    try expectContains(view.stdout, "status: complete\n");
+    try expectContains(view.stdout, "format: 1.0 compression: none digest: none\n");
+    try expectContains(view.stdout, "tick 6\n");
+    try expectContains(view.stdout, "checkpoint c468d673eed978bb8b9e570371fd5f06cca864eed3dffc33360b444cba03438a\n");
+
+    var view_div = try runEcho(gpa, &.{ "view", clean, "--compare", diverged });
+    defer view_div.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 1), view_div.code);
+    try expectContains(view_div.stdout, "result: mismatch\n");
+    try expectContains(view_div.stdout, "first_mismatch_tick: 6\n");
+    try expectContains(view_div.stdout, "tick 6 <-- first mismatch\n");
+
+    var view_v2 = try runEcho(gpa, &.{ "view", compact, "--compare", clean, "--static" });
+    defer view_v2.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), view_v2.code);
+    try expectContains(view_v2.stdout, "format: 2.0 compression: deflate digest: sha256 verified\n");
+    try expectContains(view_v2.stdout, "result: match\n");
+
+    var view_help = try runEcho(gpa, &.{ "view", "--help" });
+    defer view_help.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), view_help.code);
+    try expectContains(view_help.stdout, "Usage: echo view");
+    try expectContains(view_help.stdout, "--compare");
+}
+
+test "view returns exact exit codes on incomplete and corrupt fixtures" {
+    const gpa = std.testing.allocator;
+
+    var inc = try runEcho(gpa, &.{ "view", "fixtures/truncated-payload.echo" });
+    defer inc.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 3), inc.code);
+    try expectContains(inc.stdout, "status: incomplete\n");
+    try expectContains(inc.stdout, "tick 0\n");
+
+    var bad = try runEcho(gpa, &.{ "view", "fixtures/bad-checksum.echo" });
+    defer bad.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 4), bad.code);
+    try expectContains(bad.stdout, "status: corrupt\n");
+    try expectContains(bad.stdout, "reason: bad_checksum\n");
+
+    var usage = try runEcho(gpa, &.{"view"});
+    defer usage.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 2), usage.code);
+    try expectContains(usage.stderr, "missing required trace path");
 }
