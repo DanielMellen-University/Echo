@@ -10,7 +10,7 @@ const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
 const stream_replay = @import("stream_replay.zig");
-const output = @import("output.zig");
+const replay_output = @import("replay_output.zig");
 const relic = @import("relic.zig");
 const relic_schema = @import("../relic/schema.zig");
 
@@ -179,45 +179,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         };
     defer verdict.deinit();
 
-    const transcript_to_stdout = if (opts.transcript_path) |tp| std.mem.eql(u8, tp, "-") else false;
-    if (opts.transcript_path) |tp| {
-        const text = try replay_mod.transcript.render(gpa, verdict.replayed.items());
-        defer gpa.free(text);
-        if (transcript_to_stdout) {
-            try out.writeAll(text);
-        } else {
-            fs.writeAll(io, tp, text) catch |e| {
-                try err.print("echo replay: cannot write transcript '{s}': {s}\n", .{ tp, @errorName(e) });
-                return exit.io_error;
-            };
-        }
-    }
-
-    if (verdict.mismatch()) |m| {
-        if (transcript_to_stdout) {
-            try output.writeMismatch(err, m);
-        } else {
-            try output.writeMismatch(out, m);
-        }
-        return exit.mismatch;
-    }
-
-    if (!transcript_to_stdout) {
-        const h = trace.header.?;
-        try out.writeAll("result: match\n");
-        if (is_relic) {
-            try out.writeAll("producer: relic\n");
-        } else {
-            try out.print("seed: {d}\n", .{h.seed});
-        }
-        try out.print("ticks: {d}\n", .{trace.tally.finalTick() + 1});
-        try out.print("records: {d}\n", .{verdict.replayed.items().len});
-        try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(verdict.replayed.items()));
-        if (opts.transcript_path) |tp| {
-            try out.print("transcript: {s}\n", .{tp});
-        }
-    }
-    return exit.ok;
+    return replay_output.writeVerdict(gpa, io, &trace, &verdict, is_relic, opts.transcript_path, out, err);
 }
 
 test "replay keeps options for an explicitly selected Relic invocation" {
