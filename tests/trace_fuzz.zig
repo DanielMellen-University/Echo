@@ -295,6 +295,7 @@ const Mutation = enum {
     delete_span,
     insert_span,
     repeat_span,
+    replace_span,
 };
 
 const mutation_rounds = 32;
@@ -313,6 +314,7 @@ fn mutate(dst: []u8, bytes: []const u8, kind: Mutation, rng: *echo.SplitMix64) [
         .delete_span => removeSpan(dst, bytes, rng),
         .insert_span => insertSpan(dst, bytes, rng),
         .repeat_span => repeatSpan(dst, bytes, rng),
+        .replace_span => replaceSpan(dst[0..bytes.len], rng),
     };
 }
 
@@ -395,4 +397,16 @@ fn repeatSpan(dst: []u8, bytes: []const u8, rng: *echo.SplitMix64) []const u8 {
 
 test "seeded repeated spans do not expose unchecked events" {
     try runMutationMatrix(.repeat_span);
+}
+
+fn replaceSpan(bytes: []u8, rng: *echo.SplitMix64) []const u8 {
+    if (bytes.len == 0) return bytes;
+    const offset = choose(rng, bytes.len);
+    const count = 1 + choose(rng, @min(32, bytes.len - offset));
+    @memset(bytes[offset..][0..count], if (choose(rng, 2) == 0) 0 else 0xff);
+    return bytes;
+}
+
+test "seeded repeated-byte replacement exercises empty and saturated fields" {
+    try runMutationMatrix(.replace_span);
 }
