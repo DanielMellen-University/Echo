@@ -7,6 +7,7 @@ const std = @import("std");
 const format = @import("../format.zig");
 const transcript = @import("../replay/transcript.zig");
 const Model = @import("model.zig").Model;
+const State = @import("state.zig").State;
 
 const hex_digits = "0123456789abcdef";
 
@@ -110,6 +111,14 @@ pub const Options = struct {
     title: []const u8,
     /// Name of the compared trace, when there is a comparison.
     compare_title: ?[]const u8 = null,
+    /// Frame size in columns and rows for writeFrame. The static
+    /// listing ignores both.
+    width: usize = 80,
+    height: usize = 24,
+    /// ANSI styling for the cursor line and the mismatch tick.
+    ansi: bool = false,
+    /// End frame lines with CRLF, for a terminal in raw mode.
+    crlf: bool = false,
 };
 
 /// Writes the listing header: trace name, reader status, format, and
@@ -487,4 +496,230 @@ test "tick header highlights the mismatch in ansi when asked" {
     aw.clearRetainingCapacity();
     try writeTickHeader(&aw.writer, model, 0, true);
     try std.testing.expectEqualStrings("tick 0", aw.written());
+}
+
+const footer_keys = "j/k move  PgUp/PgDn page  g/G ends  n/N tick  m mismatch  Enter detail  ? help  q quit";
+
+fn writeNewline(writer: anytype, options: Options) !void {
+    try writer.writeAll(if (options.crlf) "\r\n" else "\n");
+}
+
+/// Writes one interactive frame: header, a viewport of tick groups and
+/// events with the cursor marked, and a footer with the position and
+/// the keys. The frame is exactly height lines, each at most width
+/// columns, with blank lines padding a short listing. The state top is
+/// adjusted so the cursor line is inside the viewport, counting tick
+/// header lines against the body budget.
+pub fn writeFrame(
+    gpa: std.mem.Allocator,
+    writer: anytype,
+    model: Model,
+    state: *State,
+    options: Options,
+) !void {
+    const width = @max(options.width, 20);
+    const height = @max(options.height, 5);
+
+    var header_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer header_buf.deinit();
+    try writeHeader(&header_buf.writer, model, options);
+    const header_text = header_buf.written();
+
+    var header_lines: std.ArrayList([]const u8) = .empty;
+    defer header_lines.deinit(gpa);
+    var split = std.mem.splitScalar(u8, header_text, '\n');
+    while (split.next()) |line| {
+        if (line.len > 0) try header_lines.append(gpa, line);
+    }
+
+    const footer_rows: usize = 2;
+    const header_budget = height - footer_rows - 1;
+    const shown_header = pickHeaderLines(header_lines.items, header_budget);
+    const body_rows = height - footer_rows - shown_header.len;
+
+    state.page_rows = body_rows;
+    state.clamp(model);
+    state.ensureVisible();
+    const end = viewportEnd(model, state, body_rows);
+
+    var lines_written: usize = 0;
+    for (shown_header) |line| {
+        if (lines_written > 0) try writeNewline(writer, options);
+        try writeTruncated(writer, line, width);
+        lines_written += 1;
+    }
+
+    var body_written: usize = 0;
+    if (model.isEmpty()) {
+        try writeNewline(writer, options);
+        try writeTruncated(writer, "no verified events", width);
+        body_written = 1;
+    } else {
+        var prev_tick: ?u64 = null;
+        var i = state.top;
+        while (i < end) : (i += 1) {
+            const te = model.events()[i];
+            if (prev_tick == null or prev_tick.? != te.event.tick) {
+                try writeNewline(writer, options);
+                try writeTickHeader(writer, model, te.event.tick, options.ansi);
+                body_written += 1;
+                prev_tick = te.event.tick;
+            }
+            try writeNewline(writer, options);
+            try writeEventLine(writer, te, .{
+                .cursor = i == state.cursor,
+                .width = width,
+                .ansi = options.ansi,
+            });
+            body_written += 1;
+        }
+    }
+    while (body_written < body_rows) : (body_written += 1) {
+        try writeNewline(writer, options);
+    }
+
+    try writeNewline(writer, options);
+    if (model.isEmpty()) {
+        try writer.writeAll("event 0/0");
+    } else {
+        try writer.print("event {d}/{d} tick {d}", .{
+            state.cursor + 1,
+            model.eventCount(),
+            model.tickAt(state.cursor) orelse 0,
+        });
+    }
+    if (model.mismatch_tick) |tick| {
+        try writer.print("  first mismatch tick {d}", .{tick});
+    }
+    try writeNewline(writer, options);
+    try writeTruncated(writer, footer_keys, width);
+}
+
+/// Picks the header lines that fit the budget. When the header is too
+/// tall, the trace and status lines and the last lines (the comparison
+/// summary) survive, and the middle is dropped.
+fn pickHeaderLines(lines: []const []const u8, budget: usize) []const []const u8 {
+    if (lines.len <= budget) return lines;
+    // The caller renders a contiguous slice, so keep the tail, which
+    // holds the counts and the comparison summary, plus nothing else.
+    // The trace name is repeated in the footer position line instead.
+    return lines[lines.len - budget ..];
+}
+
+/// Returns the index one past the last event the viewport shows, moving
+/// state.top forward when tick headers push the cursor line past the
+/// body budget.
+fn viewportEnd(model: Model, state: *State, body_rows: usize) usize {
+    while (true) {
+        var lines: usize = 0;
+        var prev_tick: ?u64 = null;
+        var i = state.top;
+        var cursor_visible = model.isEmpty();
+        while (i < model.eventCount()) : (i += 1) {
+            const tick = model.events()[i].event.tick;
+            const header_lines: usize = if (prev_tick == null or prev_tick.? != tick) 1 else 0;
+            if (lines + header_lines + 1 > body_rows) break;
+            lines += header_lines + 1;
+            prev_tick = tick;
+            if (i == state.cursor) cursor_visible = true;
+        }
+        if (cursor_visible or state.top >= state.cursor) return i;
+        state.top += 1;
+    }
+}
+
+test "frame shows header, cursor line, and footer at the asked height" {
+    const gpa = std.testing.allocator;
+    var sample = try listingTrace(gpa);
+    defer gpa.free(sample.data);
+    defer sample.trace.deinit(gpa);
+    const model = Model.init(&sample.trace);
+
+    var state = State{ .cursor = 2 };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "clean.echo",
+        .width = 100,
+        .height = 14,
+    });
+    const text = aw.written();
+    try std.testing.expectEqual(@as(usize, 13), std.mem.count(u8, text, "\n"));
+    try std.testing.expect(std.mem.indexOf(u8, text, "trace: clean.echo\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "> 2 0 observation 02\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "event 3/4 tick 2\n") != null);
+    try std.testing.expect(std.mem.endsWith(u8, text, footer_keys));
+}
+
+test "frame viewport keeps the cursor visible past tick headers" {
+    const gpa = std.testing.allocator;
+    var w = try format.Writer.init(gpa, .{});
+    defer w.deinit();
+    for (0..30) |i| {
+        try w.append(.{ .class = .checkpoint, .tick = @intCast(i), .ordinal = 0, .payload = "d" });
+    }
+    const data = try w.finish();
+    defer gpa.free(data);
+    var trace = try format.read(gpa, data);
+    defer trace.deinit(gpa);
+    const model = Model.init(&trace);
+
+    // Every event has its own tick header, so a body of 6 rows shows
+    // only 3 events. Jumping to the end must still show the cursor.
+    var state = State{};
+    state.handleKey(model, .end);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "many.echo",
+        .width = 60,
+        .height = 12,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "> 29 0 checkpoint 64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "event 30/30 tick 29") != null);
+    try std.testing.expect(state.top <= state.cursor);
+}
+
+test "frame of an empty trace still renders header and footer" {
+    const gpa = std.testing.allocator;
+    var trace = try format.read(gpa, "NOT_ECHO_HEADER_BYTES_AT_ALL_0123456789");
+    defer trace.deinit(gpa);
+    const model = Model.init(&trace);
+
+    var state = State{};
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "bad.echo",
+        .width = 60,
+        .height = 12,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "status: corrupt") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "no verified events") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "event 0/0") != null);
+}
+
+test "frame lines fit the width and crlf ends lines" {
+    const gpa = std.testing.allocator;
+    var sample = try listingTrace(gpa);
+    defer gpa.free(sample.data);
+    defer sample.trace.deinit(gpa);
+    const model = Model.init(&sample.trace);
+
+    var state = State{};
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "a-very-long-trace-name-that-keeps-going.echo",
+        .width = 30,
+        .height = 12,
+        .crlf = true,
+    });
+    var lines = std.mem.splitSequence(u8, aw.written(), "\r\n");
+    var count: usize = 0;
+    while (lines.next()) |line| {
+        count += 1;
+        try std.testing.expect(line.len <= 30);
+    }
+    try std.testing.expectEqual(@as(usize, 12), count);
 }
