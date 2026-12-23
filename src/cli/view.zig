@@ -14,6 +14,7 @@ const fs = @import("fs.zig");
 const relic = @import("relic.zig");
 const relic_schema = @import("../relic/schema.zig");
 const relic_verify = @import("../relic/verify.zig");
+const terminal = @import("terminal.zig");
 
 pub const usage =
     \\Usage: echo view <trace.echo> [--compare <other.echo>] [--static]
@@ -108,7 +109,24 @@ fn reportBadTrace(err: anytype, label: []const u8, path: []const u8, trace: *con
     return exit.fromStatus(trace.status);
 }
 
+/// Runs the command with a static listing. This is the entry tests and
+/// pipes use; it never waits for keys.
 pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytype, err: anytype) !u8 {
+    return runWithTerminal(gpa, io, argv, out, err, false);
+}
+
+/// Runs the command, opening the interactive viewer when the caller
+/// allows it, --static is absent, and stdin and stdout are terminals.
+/// Otherwise the static listing is printed, so pipes and scripts never
+/// hang waiting for keys.
+pub fn runWithTerminal(
+    gpa: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    out: anytype,
+    err: anytype,
+    allow_interactive: bool,
+) !u8 {
     const opts = switch (parseOptions(argv)) {
         .help => {
             try out.writeAll(usage);
@@ -128,40 +146,84 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     defer gpa.free(loaded.data);
     defer loaded.trace.deinit(gpa);
 
-    if (opts.compare_path) |compare_path| {
-        return runCompare(gpa, io, opts, compare_path, &loaded.trace, out, err);
+    var other: ?Loaded = null;
+    defer if (other) |*o| {
+        gpa.free(o.ok.data);
+        o.ok.trace.deinit(gpa);
+    };
+
+    const prepared = try prepare(gpa, io, opts, &loaded.trace, &other, err);
+    const model = switch (prepared) {
+        .failed => |code| return code,
+        .ok => |m| m,
+    };
+    const result_code = if (opts.compare_path != null)
+        (if (model.mismatch_tick != null) exit.mismatch else exit.ok)
+    else
+        exit.fromStatus(loaded.trace.status);
+
+    const render_options = viewer.render.Options{
+        .title = opts.path,
+        .compare_title = opts.compare_path,
+    };
+    if (decideInteractive(allow_interactive, opts.static_listing, terminal.isInteractive(io))) {
+        runViewer(gpa, io, model, render_options, out) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            if (e == error.NotTerminal) {
+                try err.writeAll("echo view: cannot set raw terminal mode, printing static listing\n");
+                try viewer.render.writeStatic(out, model, render_options);
+                return result_code;
+            }
+            try err.print("echo view: terminal error: {s}\n", .{@errorName(e)});
+            return exit.io_error;
+        };
+        return result_code;
     }
 
-    const model = viewer.Model.init(&loaded.trace);
-    try viewer.render.writeStatic(out, model, .{ .title = opts.path });
-    return exit.fromStatus(loaded.trace.status);
+    try viewer.render.writeStatic(out, model, render_options);
+    return result_code;
 }
 
-/// Comparison mode follows `echo compare`: both traces must be complete
-/// with matching schema, and a divergence exits with code 1.
-fn runCompare(
+/// The interactive viewer opens only when the caller allows it, the
+/// user did not ask for the static listing, and both standard streams
+/// are terminals.
+pub fn decideInteractive(allow_interactive: bool, static_listing: bool, streams_are_terminals: bool) bool {
+    return allow_interactive and !static_listing and streams_are_terminals;
+}
+
+const Prepared = union(enum) {
+    ok: viewer.Model,
+    failed: u8,
+};
+
+/// Builds the model, loading and checking the comparison trace when one
+/// was asked for. Comparison follows `echo compare`: both traces must
+/// be complete with matching schema.
+fn prepare(
     gpa: std.mem.Allocator,
     io: Io,
     opts: Options,
-    compare_path: []const u8,
     trace: *format.Trace,
-    out: anytype,
+    other: *?Loaded,
     err: anytype,
-) !u8 {
-    var other = switch (try load(gpa, io, compare_path, err)) {
-        .failed => |code| return code,
-        .ok => |ok| ok,
-    };
-    defer gpa.free(other.data);
-    defer other.trace.deinit(gpa);
+) !Prepared {
+    const compare_path = opts.compare_path orelse return .{ .ok = viewer.Model.init(trace) };
 
-    if (trace.status != .complete) return reportBadTrace(err, "trace", opts.path, trace);
-    if (other.trace.status != .complete) {
-        return reportBadTrace(err, "compare trace", compare_path, &other.trace);
+    other.* = try load(gpa, io, compare_path, err);
+    const other_trace = switch (other.*.?) {
+        .failed => |code| return .{ .failed = code },
+        .ok => |*ok| &ok.trace,
+    };
+
+    if (trace.status != .complete) {
+        return .{ .failed = try reportBadTrace(err, "trace", opts.path, trace) };
+    }
+    if (other_trace.status != .complete) {
+        return .{ .failed = try reportBadTrace(err, "compare trace", compare_path, other_trace) };
     }
 
     const expected_h = trace.header.?;
-    const actual_h = other.trace.header.?;
+    const actual_h = other_trace.header.?;
     if (expected_h.schema_id != actual_h.schema_id or
         expected_h.schema_version != actual_h.schema_version)
     {
@@ -171,19 +233,84 @@ fn runCompare(
             actual_h.schema_id,
             actual_h.schema_version,
         });
-        return exit.corrupt;
+        return .{ .failed = exit.corrupt };
     }
     if (expected_h.schema_id == relic_schema.schema_id) {
-        _ = relic_verify.validate(trace) catch |e| return relic.report("view", e, err);
-        _ = relic_verify.validate(&other.trace) catch |e| return relic.report("view", e, err);
+        _ = relic_verify.validate(trace) catch |e| return .{ .failed = try relic.report("view", e, err) };
+        _ = relic_verify.validate(other_trace) catch |e| return .{ .failed = try relic.report("view", e, err) };
     }
 
-    const model = try viewer.Model.initCompare(gpa, trace, &other.trace);
-    try viewer.render.writeStatic(out, model, .{
-        .title = opts.path,
-        .compare_title = compare_path,
-    });
-    return if (model.mismatch_tick != null) exit.mismatch else exit.ok;
+    return .{ .ok = try viewer.Model.initCompare(gpa, trace, other_trace) };
+}
+
+/// Starting state for the viewer. A comparison opens on the first
+/// mismatching tick, so the divergence is on screen at once.
+pub fn initialState(model: viewer.Model) viewer.State {
+    var state = viewer.State{};
+    if (model.mismatch_tick != null) state.handleKey(model, .mismatch);
+    return state;
+}
+
+/// The interactive loop: raw mode, alternate screen, one frame per key
+/// batch. The terminal mode and screen are restored on every exit,
+/// including errors. End of input quits, like q.
+fn runViewer(
+    gpa: std.mem.Allocator,
+    io: Io,
+    model: viewer.Model,
+    render_options: viewer.render.Options,
+    out: anytype,
+) !void {
+    var raw = try terminal.RawMode.enter(io);
+    defer raw.restore(io);
+    try out.writeAll("\x1b[?1049h\x1b[?25l");
+    defer {
+        out.writeAll("\x1b[?25h\x1b[?1049l") catch {};
+        out.flush() catch {};
+    }
+
+    var state = initialState(model);
+    var decoder = viewer.keys.Decoder{};
+    var frame_arena = std.heap.ArenaAllocator.init(gpa);
+    defer frame_arena.deinit();
+
+    while (!state.quit) {
+        const term_size = terminal.size(io);
+        var frame_options = render_options;
+        frame_options.width = term_size.cols;
+        frame_options.height = term_size.rows;
+        frame_options.ansi = true;
+        frame_options.crlf = true;
+
+        var frame: std.Io.Writer.Allocating = .init(frame_arena.allocator());
+        try viewer.render.writeFrame(frame_arena.allocator(), &frame.writer, model, &state, frame_options);
+        try out.writeAll("\x1b[H");
+        var lines = std.mem.splitSequence(u8, frame.written(), "\r\n");
+        var first = true;
+        while (lines.next()) |line| {
+            if (!first) try out.writeAll("\r\n");
+            first = false;
+            try out.writeAll(line);
+            try out.writeAll("\x1b[K");
+        }
+        try out.flush();
+        _ = frame_arena.reset(.retain_capacity);
+
+        var buf: [64]u8 = undefined;
+        const n = Io.File.stdin().readStreaming(io, &.{&buf}) catch |e| switch (e) {
+            error.EndOfStream => break,
+            else => return e,
+        };
+        if (n == 0) continue;
+        decoder.feed(buf[0..n]);
+        // A read holding only the escape byte is the escape key, not
+        // the start of a sequence split across reads.
+        if (n == 1 and buf[0] == 0x1b) decoder.flushEscape();
+        while (decoder.next()) |key| {
+            state.handleKey(model, key);
+            if (state.quit) break;
+        }
+    }
 }
 
 test "parseOptions handles path, compare, static, help, and errors" {
@@ -347,4 +474,39 @@ test "run with compare rejects bad traces and schema mismatch" {
     const c_schema = try run(gpa, io, &.{ clean_path, "--compare", other_path }, &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.corrupt, c_schema);
     try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "schema mismatch") != null);
+}
+
+test "decideInteractive needs permission, no --static, and terminals" {
+    try std.testing.expect(decideInteractive(true, false, true));
+    try std.testing.expect(!decideInteractive(false, false, true));
+    try std.testing.expect(!decideInteractive(true, true, true));
+    try std.testing.expect(!decideInteractive(true, false, false));
+    try std.testing.expect(!decideInteractive(false, true, false));
+}
+
+test "initialState opens a comparison on the mismatching tick" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const clean = try smallTrace(gpa, &.{ 0xaa, 0xbb });
+    defer gpa.free(clean);
+    var clean_trace = try format.read(gpa, clean);
+    defer clean_trace.deinit(gpa);
+    const diverged = try smallTrace(gpa, &.{ 0xcc, 0xdd });
+    defer gpa.free(diverged);
+    var div_trace = try format.read(gpa, diverged);
+    defer div_trace.deinit(gpa);
+
+    const plain = initialState(viewer.Model.init(&clean_trace));
+    try std.testing.expectEqual(@as(usize, 0), plain.cursor);
+
+    const model = try viewer.Model.initCompare(gpa, &clean_trace, &div_trace);
+    const state = initialState(model);
+    // Tick 0 holds the input and the differing checkpoint; the cursor
+    // lands on the first event of that tick.
+    try std.testing.expectEqual(@as(usize, 0), state.cursor);
+    try std.testing.expectEqual(@as(?u64, 0), model.tickAt(state.cursor));
+    _ = io;
 }

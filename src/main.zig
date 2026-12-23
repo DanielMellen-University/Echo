@@ -15,7 +15,7 @@ pub fn main(init: std.process.Init) !u8 {
     var stderr_file_writer: Io.File.Writer = .init(.stderr(), io, &stderr_buffer);
     const err = &stderr_file_writer.interface;
 
-    const code = try echo.cli.run(arena, io, args, echo.version, out, err);
+    const code = try echo.cli.runTerminal(arena, io, args, echo.version, out, err);
     try out.flush();
     try err.flush();
     return code;

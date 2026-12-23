@@ -71,7 +71,33 @@ pub fn run(
     out: anytype,
     err: anytype,
 ) !u8 {
-    return dispatch(gpa, io, argv, version_str, out, err) catch |e| {
+    return runInner(gpa, io, argv, version_str, out, err, false);
+}
+
+/// Like run, but the view command may open its interactive viewer when
+/// stdin and stdout are terminals. Only main calls this, so tests that
+/// pass buffer writers never wait for keys.
+pub fn runTerminal(
+    gpa: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    version_str: []const u8,
+    out: anytype,
+    err: anytype,
+) !u8 {
+    return runInner(gpa, io, argv, version_str, out, err, true);
+}
+
+fn runInner(
+    gpa: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    version_str: []const u8,
+    out: anytype,
+    err: anytype,
+    allow_interactive: bool,
+) !u8 {
+    return dispatch(gpa, io, argv, version_str, out, err, allow_interactive) catch |e| {
         if (e == error.OutOfMemory) {
             // Report OOM without allocating. Exit 5 covers I/O and resource errors.
             err.writeAll("echo: out of memory\n") catch {};
@@ -88,6 +114,7 @@ fn dispatch(
     version_str: []const u8,
     out: anytype,
     err: anytype,
+    allow_interactive: bool,
 ) !u8 {
     const cmd: []const u8 = if (argv.len > 1) argv[1] else "help";
     const rest: []const []const u8 = if (argv.len > 2) argv[2..] else &.{};
@@ -126,7 +153,7 @@ fn dispatch(
         return compare.run(gpa, io, rest, out, err);
     }
     if (std.mem.eql(u8, cmd, "view")) {
-        return view.run(gpa, io, rest, out, err);
+        return view.runWithTerminal(gpa, io, rest, out, err, allow_interactive);
     }
 
     try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
