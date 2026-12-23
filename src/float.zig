@@ -164,3 +164,49 @@ test "encode32 is little endian and decode32 round trips or rejects" {
         try std.testing.expectError(error.NonCanonical, decode32(&b));
     }
 }
+
+/// The kind of a float value, for reporting and validation.
+pub const Class = enum { zero, subnormal, normal, infinite, nan };
+
+/// Classifies an f64 by its canonical bits, so -0.0 is zero and every NaN
+/// is nan.
+pub fn classify64(v: f64) Class {
+    const bits = canonicalBits64(v);
+    if (isNanBits64(bits)) return .nan;
+    const exp = bits & exponent64;
+    if (exp == exponent64) return .infinite;
+    if (exp == 0) return if (bits & fraction64 == 0) .zero else .subnormal;
+    return .normal;
+}
+
+/// Classifies an f32. See classify64.
+pub fn classify32(v: f32) Class {
+    const bits = canonicalBits32(v);
+    if (isNanBits32(bits)) return .nan;
+    const exp = bits & exponent32;
+    if (exp == exponent32) return .infinite;
+    if (exp == 0) return if (bits & fraction32 == 0) .zero else .subnormal;
+    return .normal;
+}
+
+/// True when a value may take part in a simulation step: finite, so neither
+/// NaN nor infinite. Subnormals and zero are finite.
+pub fn isFinite64(v: f64) bool {
+    return std.math.isFinite(v);
+}
+
+test "classify covers every float kind" {
+    try std.testing.expectEqual(Class.zero, classify64(-0.0));
+    try std.testing.expectEqual(Class.subnormal, classify64(@bitCast(@as(u64, 1))));
+    try std.testing.expectEqual(Class.normal, classify64(-1.5));
+    try std.testing.expectEqual(Class.infinite, classify64(std.math.inf(f64)));
+    try std.testing.expectEqual(Class.nan, classify64(std.math.nan(f64)));
+    try std.testing.expectEqual(Class.zero, classify32(0.0));
+    try std.testing.expectEqual(Class.subnormal, classify32(@bitCast(@as(u32, 1))));
+    try std.testing.expectEqual(Class.normal, classify32(2.5));
+    try std.testing.expectEqual(Class.infinite, classify32(-std.math.inf(f32)));
+    try std.testing.expectEqual(Class.nan, classify32(std.math.nan(f32)));
+    try std.testing.expect(isFinite64(@bitCast(@as(u64, 1))));
+    try std.testing.expect(!isFinite64(std.math.inf(f64)));
+    try std.testing.expect(!isFinite64(std.math.nan(f64)));
+}
