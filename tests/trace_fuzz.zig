@@ -255,3 +255,24 @@ test "complete seeds reject single-bit corruption in both containers" {
         }
     }
 }
+
+test "complete traces stop at their own end when ordinary bytes follow" {
+    const ally = std.testing.allocator;
+    var harness = try Harness.init();
+    defer harness.deinit();
+    for (seeds) |seed| {
+        if (seed.status != .complete) continue;
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        for ([_]u16{ 1, 2 }) |major| {
+            const corpus = try Corpus.init(bytes, major);
+            defer corpus.deinit();
+            for ([_][]const u8{ "\x00", "\xff\xff\xff", "ordinary trailing suffix" }) |suffix| {
+                errdefer std.debug.print("trailing bytes: {s} v{d} suffix_len={d}\n", .{ seed.path, major, suffix.len });
+                const extended = try std.mem.concat(ally, u8, &.{ corpus.bytes, suffix });
+                defer ally.free(extended);
+                try harness.check(extended, .corrupt);
+            }
+        }
+    }
+}
