@@ -95,7 +95,6 @@ Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chun
 
 ## Out of v1
 
-- Floating-point simulation or a canonical float encoding.
 - A Relic runner, bytecode format, or sandbox.
 - Replaying arbitrary programs, OS calls, or thread schedules.
 - Live telemetry, network transport, hosted storage, and a viewer.
@@ -103,3 +102,15 @@ Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chun
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Floating point and the orbit demo
+
+Simulations may use floating point when every float in a payload or checkpoint uses the canonical encoding: little endian IEEE 754 bits, every NaN normalized to the canonical quiet NaN, and -0.0 normalized to +0.0. The orbit demo is a floating-point simulation built that way, with bodies on springs integrated using only addition and multiplication by exact binary constants, so its checkpoints match on Linux and Windows.
+
+```sh
+./zig-out/bin/echo record --out orbit.echo --demo orbit
+./zig-out/bin/echo replay orbit.echo
+./zig-out/bin/echo compare orbit.echo orbit.echo
+```
+
+See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.

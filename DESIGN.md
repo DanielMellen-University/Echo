@@ -324,3 +324,25 @@ Because the digest covers every other byte, any single bit flip anywhere in a fo
 ### Writing
 
 echo record writes format 1.0 by default. echo record --format 2 writes format 2.0. Readers accept both.
+
+## Floating point and the orbit demo (schema 2)
+
+Floating point is allowed in a simulation when every float that reaches a trace or a checkpoint uses the canonical encoding of `src/float.zig`:
+
+- The encoding is the IEEE 754 bit pattern of an f32 or f64 in little endian.
+- Every NaN, whatever its sign or payload, is written as the canonical quiet NaN (`0x7ff8000000000000` for f64, `0x7fc00000` for f32).
+- Negative zero is written as positive zero.
+- Subnormals and infinities keep their exact bits.
+- Decoding rejects any other NaN pattern and negative zero, so non-canonical bytes are an error, not a silently different value.
+- A total-order key maps canonical values to integers that sort in numeric order, with the canonical NaN above positive infinity, for schemas that order by a float.
+
+The same value therefore gives the same bytes and the same SHA-256 checkpoint digest on Linux and Windows. A simulation that wants identical checkpoints across platforms must also keep its arithmetic reproducible: the orbit demo uses only addition and multiplication, with a spring constant of 1/256 and a tick length of 1/16, both exact binary fractions. It uses no division, no transcendental functions, and no fused multiply-add, and a body that stops being finite is an error rather than a checkpoint. Other producers that use floating point are responsible for the same discipline; the canonical encoding alone does not make arbitrary float arithmetic reproducible.
+
+The orbit demo is producer 2, schema 2. Bodies are drawn from SplitMix64 in index order: positions are multiples of 1/256 and velocities multiples of 1/1024, all exact in f64. Each tick applies the tick's impulses, integrates every body toward the origin under its spring, reports the fastest body, and checkpoints.
+
+- Setup input payload (16 bytes, first event of the trace): kind u8 = 0, reserved 3 bytes, body count u32, tick count u64.
+- Impulse input payload (24 bytes): kind u8 = 1, reserved 3 bytes, body index u32, dvx canonical f64, dvy canonical f64. Impulses must be finite.
+- Observation payload (16 bytes): kind u8 = 1 (fastest body), reserved 3 bytes, body index u32, squared speed canonical f64. Ties go to the lowest body index.
+- Checkpoint payload: 32 byte SHA-256 digest of the canonical state: domain tag `echo.orbit.state.v1` followed by a zero byte, seed u64, SplitMix64 state after setup u64, virtual clock u64, body count u32, reserved u32, then per body in index order x, y, vx, vy as canonical f64.
+
+`echo record --demo orbit` records the orbit demo (`--jobs` is the body count, and `--reverse-tie-at` reverses the impulse at that tick for a controlled divergence). `echo replay` and `echo compare` handle orbit traces like job queue traces.
