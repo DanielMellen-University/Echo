@@ -431,3 +431,35 @@ test "v1 and v2 give the same event offsets and optional records on every comple
         try std.testing.expectEqualDeep(logical.events.items, packed_trace.events.items);
     }
 }
+
+fn checkIndexProjection(bytes: []const u8) !void {
+    const ally = std.testing.allocator;
+    var full = try format.read(ally, bytes);
+    defer full.deinit(ally);
+    const index = try format.rebuildIndex(ally, bytes);
+    defer ally.free(index);
+    try std.testing.expectEqual(full.chunks.items.len, index.len);
+    for (full.chunks.items, index) |ch, idx| {
+        try std.testing.expectEqual(ch.sequence, idx.sequence);
+        try std.testing.expectEqual(ch.offset, idx.offset);
+        try std.testing.expectEqual(ch.chunk_type, idx.chunk_type);
+        try std.testing.expectEqual(ch.first_tick, idx.first_tick);
+        try std.testing.expectEqual(ch.event_count, idx.event_count);
+    }
+}
+
+test "the public index projects only the verified corpus chunks" {
+    const ally = std.testing.allocator;
+    for (seeds) |seed| {
+        errdefer std.debug.print("index projection: {s}\n", .{seed.path});
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        try checkIndexProjection(bytes);
+        if (seed.status == .complete) {
+            const encoded = try format.container.encodeV2(ally, bytes);
+            defer ally.free(encoded);
+            try checkIndexProjection(encoded);
+            try checkIndexProjection(encoded[0 .. encoded.len - 1]);
+        }
+    }
+}
