@@ -216,7 +216,7 @@ test "record reports out of memory with exit code 5 instead of crashing" {
     try std.testing.expectEqual(@as(usize, 0), out_buf.written().len);
 }
 
-test "inspect, replay, and compare report out of memory with exit code 5" {
+test "inspect, replay, compare, and view report out of memory with exit code 5" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -239,6 +239,8 @@ test "inspect, replay, and compare report out of memory with exit code 5" {
         &.{ "echo", "replay", path },
         &.{ "echo", "compare", path, path },
         &.{ "echo", "compare", "--transcript", tpath, tpath },
+        &.{ "echo", "view", path },
+        &.{ "echo", "view", path, "--compare", path },
     };
     for (cases) |argv| {
         // Fail the first allocation, then every later one in turn, so the
