@@ -312,3 +312,74 @@ test "v2 plans retain stored metadata and report file versus logical offsets" {
     try std.testing.expectEqual(packed_bytes.len, scanner.trace.verified_end_offset);
     try std.testing.expectEqual(@as(u16, 2), scanner.trace.header.?.major);
 }
+
+pub const Summary = struct {
+    trace: reader.Trace,
+    chunk_count: usize,
+};
+
+/// Scans the verified prefix without allocating event or index tables.
+pub fn summarize(gpa: std.mem.Allocator, src: source.Source, plan: Plan) Scanner.Error!Summary {
+    var input: BodyReader = undefined;
+    var scanner = plan.scanner(gpa, input.init(src, plan));
+    defer scanner.deinit();
+    while (try scanner.nextChunk() != null) {}
+    return .{ .trace = scanner.trace, .chunk_count = scanner.chunk_count };
+}
+
+fn expectEquivalent(data: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var legacy = try reader.read(gpa, data);
+    defer legacy.deinit(gpa);
+    const mem = source.Memory{ .data = data, .max_read = 13 };
+    const plan = try Plan.prepare(mem.source());
+    const summary = try summarize(gpa, mem.source(), plan);
+    try std.testing.expectEqual(legacy.status, summary.trace.status);
+    try std.testing.expectEqual(legacy.reason, summary.trace.reason);
+    try std.testing.expectEqual(legacy.first_bad_offset, summary.trace.first_bad_offset);
+    try std.testing.expectEqual(legacy.verified_end_offset, summary.trace.verified_end_offset);
+    try std.testing.expectEqual(legacy.header_len, summary.trace.header_len);
+    try std.testing.expectEqualDeep(legacy.header, summary.trace.header);
+    try std.testing.expectEqualDeep(legacy.tally, summary.trace.tally);
+    try std.testing.expectEqualDeep(legacy.info, summary.trace.info);
+    try std.testing.expectEqualDeep(legacy.terminal, summary.trace.terminal);
+    try std.testing.expectEqual(legacy.chunks.items.len, summary.chunk_count);
+}
+
+test "streaming and memory summaries classify the existing synthetic fixtures identically" {
+    const names = [_][]const u8{
+        "backwards-tick",   "bad-checksum-middle", "bad-checksum",       "duplicate-ordinal",    "event-count-mismatch",
+        "event-spill",      "minimal-closed",      "missing-terminal",   "other-producer",       "oversized-chunk",
+        "seeded-jobqueue",  "trailing-bytes",      "truncated-checksum", "truncated-end_marker", "truncated-file-header",
+        "truncated-header", "truncated-payload",   "unknown-optional",   "unknown-required",     "unsupported-major",
+    };
+    inline for (names) |name| {
+        const data = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "fixtures/" ++ name ++ ".echo", std.testing.allocator, .limited(1 << 20));
+        defer std.testing.allocator.free(data);
+        try expectEquivalent(data);
+    }
+}
+
+test "v2 streaming matches every prefix, damaged digest, trailing and malformed compression" {
+    const gpa = std.testing.allocator;
+    var w = try @import("writer.zig").Writer.init(gpa, .{});
+    defer w.deinit();
+    try w.append(.{ .class = .checkpoint, .tick = 5, .ordinal = 0, .payload = "digest" });
+    const raw = try w.finish();
+    defer gpa.free(raw);
+    const packed_bytes = try @import("container.zig").encodeV2(gpa, raw);
+    defer gpa.free(packed_bytes);
+    for (0..packed_bytes.len + 1) |n| try expectEquivalent(packed_bytes[0..n]);
+    const extra = try std.mem.concat(gpa, u8, &.{ packed_bytes, "tail" });
+    defer gpa.free(extra);
+    try expectEquivalent(extra);
+    const footer_mod = @import("footer.zig");
+    const digest_at = packed_bytes.len - layout.footer_len + layout.footer_digest_offset;
+    packed_bytes[digest_at] ^= 1;
+    try expectEquivalent(packed_bytes);
+    // A synthetically generated bad packed body with a self-consistent
+    // fixture footer must classify as bad compression, not a chunk error.
+    packed_bytes[layout.file_header_len] = 0xff;
+    @memcpy(packed_bytes[digest_at..][0..layout.digest_len], &footer_mod.fileDigest(packed_bytes, digest_at));
+    try expectEquivalent(packed_bytes);
+}
