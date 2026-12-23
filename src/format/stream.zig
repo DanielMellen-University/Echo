@@ -217,6 +217,15 @@ pub const Plan = struct {
     packed_body: ?v2.Body = null,
 
     pub fn prepare(src: source.Source) error{ReadFailed}!Plan {
+        return prepareBounded(src, v2.max_uncompressed) catch |e| switch (e) {
+            error.ReadFailed => return error.ReadFailed,
+            error.BodyTooLarge => unreachable,
+        };
+    }
+
+    /// Applies a tighter client-side bound after verified container
+    /// framing is checked but before decoding any compressed body bytes.
+    pub fn prepareBounded(src: source.Source, max_plain_bytes: usize) error{ ReadFailed, BodyTooLarge }!Plan {
         const candidates = try @import("stream_footer.zig").detect(src);
         var prefix_buffer: [layout.file_header_len]u8 = undefined;
         const prefix = prefix_buffer[0..@min(src.len, prefix_buffer.len)];
@@ -226,6 +235,7 @@ pub const Plan = struct {
             .not_v2 => t = headerV1(prefix, src.len),
             .done => {},
             .body => |body| {
+                if (body.plain_len > max_plain_bytes) return error.BodyTooLarge;
                 const length_ok = try validateDeflate(src, body);
                 if (!length_ok) {
                     t.setResult(.corrupt, .bad_compression, body.first);
@@ -382,4 +392,19 @@ test "v2 streaming matches every prefix, damaged digest, trailing and malformed 
     packed_bytes[layout.file_header_len] = 0xff;
     @memcpy(packed_bytes[digest_at..][0..layout.digest_len], &footer_mod.fileDigest(packed_bytes, digest_at));
     try expectEquivalent(packed_bytes);
+}
+
+test "a caller can bound a verified compressed body before inflating" {
+    const gpa = std.testing.allocator;
+    var w = try @import("writer.zig").Writer.init(gpa, .{});
+    defer w.deinit();
+    const raw = try w.finish();
+    defer gpa.free(raw);
+    const packed_bytes = try @import("container.zig").encodeV2(gpa, raw);
+    defer gpa.free(packed_bytes);
+    const mem = source.Memory{ .data = packed_bytes };
+    const plain_len = raw.len - layout.file_header_len;
+    try std.testing.expectError(error.BodyTooLarge, Plan.prepareBounded(mem.source(), plain_len - 1));
+    const plan = try Plan.prepareBounded(mem.source(), plain_len);
+    try std.testing.expectEqual(plain_len, plan.packed_body.?.plain_len);
 }
