@@ -158,6 +158,32 @@ pub fn writeHeader(writer: anytype, model: Model, options: Options) !void {
         },
     );
     try writer.print("ticks: {d} final_tick: {d}\n", .{ model.tickCount(), trace.tally.finalTick() });
+    if (model.other != null) try writeCompareSummary(writer, model, options);
+}
+
+/// Writes the comparison result under the header, with the same labels
+/// `echo compare` prints: result, first mismatching tick, and both
+/// checkpoint payloads at that tick.
+pub fn writeCompareSummary(writer: anytype, model: Model, options: Options) !void {
+    try writer.print("compare: {s}\n", .{options.compare_title orelse "other trace"});
+    if (model.mismatch_tick) |tick| {
+        try writer.writeAll("result: mismatch\n");
+        try writer.print("first_mismatch_tick: {d}\n", .{tick});
+        try writeCheckpointLine(writer, "expected_checkpoint", model.expected_checkpoint);
+        try writeCheckpointLine(writer, "actual_checkpoint", model.actual_checkpoint);
+    } else {
+        try writer.writeAll("result: match\n");
+    }
+}
+
+fn writeCheckpointLine(writer: anytype, label: []const u8, payload: ?[]const u8) !void {
+    try writer.print("{s}: ", .{label});
+    if (payload) |bytes| {
+        try writeHex(writer, bytes);
+    } else {
+        try writer.writeAll("none");
+    }
+    try writer.writeAll("\n");
 }
 
 fn digestLabel(trace: *const format.Trace) []const u8 {
@@ -169,9 +195,16 @@ fn digestLabel(trace: *const format.Trace) []const u8 {
     };
 }
 
-/// Writes a tick group header line without a trailing newline.
-pub fn writeTickHeader(writer: anytype, tick: u64) !void {
+/// Writes a tick group header line without a trailing newline. The
+/// first mismatching tick of a comparison is marked in the text, and
+/// in bold red when ANSI styling is on, so the highlight survives in
+/// the static listing too.
+pub fn writeTickHeader(writer: anytype, model: Model, tick: u64, ansi: bool) !void {
+    const mismatch = model.isMismatchTick(tick);
+    if (ansi and mismatch) try writer.writeAll("\x1b[1;31m");
     try writer.print("tick {d}", .{tick});
+    if (mismatch) try writer.writeAll(" <-- first mismatch");
+    if (ansi and mismatch) try writer.writeAll("\x1b[0m");
 }
 
 /// Writes the whole listing: header, then every verified event grouped
@@ -186,7 +219,7 @@ pub fn writeStatic(writer: anytype, model: Model, options: Options) !void {
     var prev_tick: ?u64 = null;
     for (model.events()) |te| {
         if (prev_tick == null or prev_tick.? != te.event.tick) {
-            try writeTickHeader(writer, te.event.tick);
+            try writeTickHeader(writer, model, te.event.tick, false);
             try writer.writeAll("\n");
             prev_tick = te.event.tick;
         }
@@ -383,4 +416,75 @@ test "static listing shows format 2.0 compression and digest" {
     try writeStatic(&aw.writer, Model.init(&trace), .{ .title = "compact.echo" });
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "format: 2.0 compression: deflate digest: sha256 verified\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.written(), "tick 2\n") != null);
+}
+
+/// Writes a trace whose tick 1 checkpoint payload is given.
+fn divergedTrace(gpa: std.mem.Allocator, digest1: []const u8) !struct { data: []u8, trace: format.Trace } {
+    var w = try format.Writer.init(gpa, .{ .header = .{ .producer_id = 1, .schema_id = 1, .seed = 6 } });
+    defer w.deinit();
+    try w.append(.{ .class = .checkpoint, .tick = 0, .ordinal = 0, .payload = &.{0x00} });
+    try w.append(.{ .class = .checkpoint, .tick = 1, .ordinal = 0, .payload = digest1 });
+    try w.append(.{ .class = .checkpoint, .tick = 2, .ordinal = 0, .payload = &.{0x22} });
+    const data = try w.finish();
+    errdefer gpa.free(data);
+    return .{ .data = data, .trace = try format.read(gpa, data) };
+}
+
+test "static listing marks the first mismatching tick and summarizes it" {
+    const gpa = std.testing.allocator;
+    var clean = try divergedTrace(gpa, &.{ 0xaa, 0xbb });
+    defer gpa.free(clean.data);
+    defer clean.trace.deinit(gpa);
+    var diverged = try divergedTrace(gpa, &.{ 0xcc, 0xdd });
+    defer gpa.free(diverged.data);
+    defer diverged.trace.deinit(gpa);
+
+    const model = try Model.initCompare(gpa, &clean.trace, &diverged.trace);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeStatic(&aw.writer, model, .{ .title = "clean.echo", .compare_title = "diverged.echo" });
+    const text = aw.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "compare: diverged.echo\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "result: mismatch\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "first_mismatch_tick: 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "expected_checkpoint: aabb\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "actual_checkpoint: ccdd\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "tick 1 <-- first mismatch\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "tick 2 <--") == null);
+    // The static listing carries no ANSI styling.
+    try std.testing.expect(std.mem.indexOf(u8, text, "\x1b[") == null);
+}
+
+test "static listing reports a matching comparison" {
+    const gpa = std.testing.allocator;
+    var clean = try divergedTrace(gpa, &.{ 0xaa, 0xbb });
+    defer gpa.free(clean.data);
+    defer clean.trace.deinit(gpa);
+
+    const model = try Model.initCompare(gpa, &clean.trace, &clean.trace);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeStatic(&aw.writer, model, .{ .title = "clean.echo", .compare_title = "clean.echo" });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "result: match\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "first mismatch") == null);
+}
+
+test "tick header highlights the mismatch in ansi when asked" {
+    const gpa = std.testing.allocator;
+    var clean = try divergedTrace(gpa, &.{0xaa});
+    defer gpa.free(clean.data);
+    defer clean.trace.deinit(gpa);
+    var diverged = try divergedTrace(gpa, &.{0xcc});
+    defer gpa.free(diverged.data);
+    defer diverged.trace.deinit(gpa);
+
+    const model = try Model.initCompare(gpa, &clean.trace, &diverged.trace);
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeTickHeader(&aw.writer, model, 1, true);
+    try std.testing.expectEqualStrings("\x1b[1;31mtick 1 <-- first mismatch\x1b[0m", aw.written());
+
+    aw.clearRetainingCapacity();
+    try writeTickHeader(&aw.writer, model, 0, true);
+    try std.testing.expectEqualStrings("tick 0", aw.written());
 }
