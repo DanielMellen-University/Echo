@@ -1,0 +1,14 @@
+//! Terminal viewer core: the trace model, navigation state, key decoding,
+//! and rendering to a text buffer. Nothing here touches a terminal, so
+//! rendering and navigation are tested without a TTY. The `echo view`
+//! command in cli/view.zig owns terminal input and output.
+
+const std = @import("std");
+
+pub const model = @import("viewer/model.zig");
+pub const Model = model.Model;
+
+test {
+    std.testing.refAllDecls(@This());
+    _ = model;
+}
