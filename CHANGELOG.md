@@ -6,7 +6,7 @@ All notable changes to Echo are listed here.
 
 ### Added
 
-- Bounded-memory `inspect` and opt-in `replay --stream` for format 1.0 and 2.0 job-queue traces, with unchanged classification/offsets/digests and first mismatch tick.
+- Bounded-memory `inspect` and opt-in `replay --stream` for format 1.0 and 2.0 job queue, Orbit and Relic traces, with unchanged classification, offsets, checkpoint digests, first mismatch reports and canonical transcripts.
 
 - Terminal viewer: `echo view <trace.echo>` lists a trace by tick with checkpoints in place and navigation keys (j/k and arrows, paging, g/G, tick steps, event detail, help, q to quit). `--compare <other.echo>` marks and opens on the first mismatching tick. Without a terminal, or with `--static`, the whole listing prints at once. Format 1.0 and 2.0 traces open, incomplete and corrupt traces list their verified prefix, and exit codes match the other commands.
 - Canonical f32 and f64 encoding for float simulations: little endian IEEE 754 bits, NaN normalized to the canonical quiet NaN, -0.0 normalized to +0.0, subnormals and infinities exact, and non-canonical bytes rejected on decode.

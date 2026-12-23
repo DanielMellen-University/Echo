@@ -142,17 +142,18 @@ and digest reporting, including on a truncated or corrupt trace.
 ./zig-out/bin/echo replay compact.echo --stream --reverse-tie-at 6
 ```
 
-`replay --stream` is for the seeded job queue (schema 1.1). It reports
-the same match digest or first mismatch tick and checkpoint digests. It
-prints record counts rather than the individual mismatching records.
-For transcripts, Orbit, or Relic, use ordinary `replay` without
-`--stream`. `view` and `compare` still use the in-memory reader.
+`replay --stream` supports the seeded job queue, Orbit, and Relic, in
+both formats. It keeps the same result, first mismatching tick, checkpoint
+digests, record details and canonical `--transcript` output as ordinary
+replay. For Relic, pass the same explicit `--relic`, `--program`, stdin
+and arguments as usual. `view` and `compare` still use the in-memory reader.
 
 Streaming holds at most a chunk per cursor, fixed read and decompression
-buffers, and live simulation state. Job-queue streaming replay caps the
-waiting queue at 262,144 jobs and reports the adapter limit with exit 4.
-Keep the input file unchanged during all passes. The format's existing
-16 MiB chunk and 2 GiB uncompressed format-2 limits still apply.
+buffers, and bounded adapter state. Limits are 262,144 waiting job-queue
+jobs, bodies or same-tick Orbit impulses, and the existing Relic input and
+output caps. Exceeding a simulation limit reports exit 4. Keep the input
+file unchanged during these passes. The format's existing 16 MiB chunk and
+2 GiB uncompressed format-2 limits still apply.
 
 ## Record and replay a Relic program
 
