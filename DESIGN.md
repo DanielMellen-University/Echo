@@ -275,6 +275,32 @@ Echo 1.0.0 writes and reads trace format 1.0, the layout described in this docum
 - Format 2.0 adds compression and a whole file digest without changing the format 1.0 layout. Readers that support format 2.0 keep reading format 1.0 traces, so a trace recorded by 1.0.0 stays readable. Echo 1.0.0 does not read format 2.0 traces and reports them as corrupt (`unsupported_major`).
 - A change that format 1.0 readers cannot read would raise the major version, and a 1.0 reader rejects any other major version as corrupt (`unsupported_major`).
 
+## Bounded reader and job-queue replay
+
+The memory and streaming readers share header, chunk, event, terminal,
+and container classification logic. The scanner verifies framing and
+CRC before tallying or exposing a chunk. A cursor borrows event payloads
+only until the next read can replace that chunk. No event or chunk table
+is retained by `inspect`; `--index` makes a second scan so rows can be
+written without accumulating an index.
+
+The seekable format-2 path searches for a matching footer with a fixed
+window over file bytes. It validates the exact compressed and decoded
+lengths with the standard raw-DEFLATE decoder before scanning chunks.
+The chunk scan reopens the same bounded compressed range and retains
+only the decoder window rather than an inflated image. File- and
+logical-offset reporting follows the same rules as the memory path.
+
+The streaming job-queue verifier preflights format and input validity,
+then runs the same simulation with one cursor for arrivals and another
+for expected records. It generates the setup RNG state without keeping a
+job table, feeds arrivals one at a time, and stops at the first differing
+tick after comparing class, ordinal and payload. Its report keeps only
+record counts and last checkpoint payloads at that tick; a matching run
+keeps its final checkpoint. The waiting queue is bounded separately at
+262,144 jobs. Trace inputs must be unchanged during these passes.
+Other producers and transcript output continue through the memory path.
+
 ## Format 2.0
 
 Format 2.0 stores the same chunk stream as format 1.0, compressed, and ends with a footer that holds a SHA-256 digest of the whole file. The chunk, event, and terminal layouts are unchanged.
