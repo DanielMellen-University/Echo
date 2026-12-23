@@ -95,6 +95,37 @@ Without a terminal on stdin and stdout, or with `--static`, the whole listing pr
 
 Format 1.0 and format 2.0 traces both open, including one of each in a comparison. An incomplete or corrupt trace lists its verified prefix and exits with code `3` or `4`. With `--compare`, both traces must be complete with matching schema, like `compare`, and a divergence exits with code `1` after you quit the viewer.
 
+## View a trace in a browser offline
+
+Build the standalone page with Zig 0.17.1, then open
+`zig-out/share/echo-viewer.html` directly in a current browser:
+
+```sh
+zig build browser
+```
+
+No server, network connection, or installed browser extension is needed.
+Choose a baseline `.echo` file; optionally choose a second file and select
+**Find first mismatch**. The viewer lists events by tick and ordinal,
+marks checkpoints, and opens both event panes to the earliest difference.
+Comparison requires two complete, same-schema traces and compares full
+payloads even when previews are clipped. An incomplete or corrupt file
+shows only its verified events and a warning with the first bad offset.
+
+The page accepts both trace formats. Each selected file is limited to 8 MiB
+on disk and 16 MiB of decoded format-2 data; each event page shows up to 100
+rows with a 96-byte hexadecimal payload preview. Use `echo inspect` for
+larger traces. Decoding and comparing run in a local worker. The page does
+not send, store, export, or execute trace data.
+
+`zig build` followed by `node --test tests/browser_test.mjs` (after the
+browser build) tests the generated reader without any browser or npm
+dependency. The optional `node tests/browser_ui.mjs` Chromium smoke
+requires an existing Playwright installation and browser; set
+`ECHO_PLAYWRIGHT_MODULE` or `ECHO_CHROMIUM_EXECUTABLE` if installed on
+a nondefault path. It opens the generated file offline and uses only
+synthetic traces.
+
 ## Exit codes
 
 | Code | Meaning |
