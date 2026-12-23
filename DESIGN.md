@@ -275,6 +275,31 @@ Echo 1.0.0 writes and reads trace format 1.0, the layout described in this docum
 - Format 2.0 adds compression and a whole file digest without changing the format 1.0 layout. Readers that support format 2.0 keep reading format 1.0 traces, so a trace recorded by 1.0.0 stays readable. Echo 1.0.0 does not read format 2.0 traces and reports them as corrupt (`unsupported_major`).
 - A change that format 1.0 readers cannot read would raise the major version, and a 1.0 reader rejects any other major version as corrupt (`unsupported_major`).
 
+## Offline browser trace viewer
+
+`zig build browser` emits one HTML file with repository-owned CSS, JavaScript,
+and the trace scanner compiled as a freestanding WebAssembly module.
+The module imports no host functions. The browser uses a worker built from
+the embedded script, a restrictive content policy with network connections
+disabled, and two explicitly selected files. It does not read other paths,
+persist state, send telemetry or provide a host execution adapter.
+
+The decoder uses the native streaming codec for framing, footer/digest
+verification, bounded raw-DEFLATE, exact verified offsets, and trace
+classification. Browser input and inflated-body limits are checked before
+allocating decoded records. The wasm ABI maintains two byte slots and a
+fixed JSON response buffer; the module has a 96 MiB memory ceiling. A page
+reopens a verified cursor and retains at most one chunk, not a per-file
+event table. Selection and page generations drop stale responses. All
+user-derived DOM values are text nodes; payload previews are hexadecimal.
+
+Tick values cross the API as decimal strings, so JavaScript cannot round a
+64-bit tick. Comparison walks both complete same-schema streams in order,
+skips optional records, and compares tick, ordinal, class and the entire
+payload before reporting a mismatch. Relic comparison validates the
+required records without running a host. Per-side page indices point to
+the first event of the mismatch tick when present.
+
 ## Bounded reader and job-queue replay
 
 The memory and streaming readers share header, chunk, event, terminal,

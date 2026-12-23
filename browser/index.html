@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src blob:; connect-src 'none'; img-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>Echo Trace Viewer</title>
+  <style>@@STYLE@@</style>
+</head>
+<body>
+  <header>
+    <p class="eyebrow">ECHO / TRACE VIEWER</p>
+    <h1>Inspect a trace locally</h1>
+    <p>Trace files stay in this browser. No server or account is needed.</p>
+  </header>
+  <main>
+    <p id="boot" role="status">Starting the offline trace reader…</p>
+    <section class="compare" aria-labelledby="compare-title">
+      <h2 id="compare-title">Compare two traces</h2>
+      <button id="compare" type="button" disabled>Find first mismatch</button>
+      <button id="jump" type="button" hidden>Jump to mismatch</button>
+      <p id="comparison-status" role="status">Load two complete traces to compare.</p>
+    </section>
+    <div class="trace-grid">
+    <section class="trace-panel" id="left-panel" aria-labelledby="left-title">
+      <h2 id="left-title">Baseline</h2>
+      <div class="picker">
+        <label for="left-file">Choose baseline trace</label>
+        <input id="left-file" type="file" accept=".echo,application/octet-stream" disabled>
+        <button id="left-clear" type="button" disabled>Clear</button>
+      </div>
+      <p class="filename" id="left-name"></p>
+      <p id="left-status" class="file-status" role="status">No trace selected.</p>
+      <dl id="left-summary" class="trace-summary"></dl>
+      <nav class="pagination" aria-label="left event pages">
+        <button id="left-prev" type="button" disabled>Previous</button>
+        <span id="left-range" role="status">No events</span>
+        <button id="left-next" type="button" disabled>Next</button>
+      </nav>
+      <div class="event-scroll" tabindex="0" aria-label="left events">
+        <table class="events">
+          <thead><tr><th scope="col">Tick</th><th scope="col">Ordinal</th><th scope="col">Event</th><th scope="col">Payload (hex)</th></tr></thead>
+          <tbody id="left-events"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="trace-panel" id="right-panel" aria-labelledby="right-title">
+      <h2 id="right-title">Comparison</h2>
+      <div class="picker">
+        <label for="right-file">Choose comparison trace</label>
+        <input id="right-file" type="file" accept=".echo,application/octet-stream" disabled>
+        <button id="right-clear" type="button" disabled>Clear</button>
+      </div>
+      <p class="filename" id="right-name"></p>
+      <p id="right-status" class="file-status" role="status">No trace selected.</p>
+      <dl id="right-summary" class="trace-summary"></dl>
+      <nav class="pagination" aria-label="right event pages">
+        <button id="right-prev" type="button" disabled>Previous</button>
+        <span id="right-range" role="status">No events</span>
+        <button id="right-next" type="button" disabled>Next</button>
+      </nav>
+      <div class="event-scroll" tabindex="0" aria-label="right events">
+        <table class="events">
+          <thead><tr><th scope="col">Tick</th><th scope="col">Ordinal</th><th scope="col">Event</th><th scope="col">Payload (hex)</th></tr></thead>
+          <tbody id="right-events"></tbody>
+        </table>
+      </div>
+    </section>
+    </div>
+  </main>
+  <script id="echo-wasm" type="application/octet-stream">@@WASM@@</script>
+  <script id="echo-worker" type="application/x-echo-worker">@@WORKER@@</script>
+  <script>@@APP@@</script>
+</body>
+</html>

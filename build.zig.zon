@@ -72,6 +72,8 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "browser",
+        "tools/build_browser.zig",
         "LICENSE",
         "README.md",
     },

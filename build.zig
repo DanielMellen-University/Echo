@@ -28,6 +28,39 @@ pub fn build(b: *std.Build) void {
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
 
+    const web = b.addExecutable(.{
+        .name = "echo-browser-reader",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/browser_wasm.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    web.entry = .disabled;
+    web.rdynamic = true;
+    web.export_memory = true;
+    web.stack_size = 1024 * 1024;
+    web.max_memory = 96 * 1024 * 1024;
+
+    const pack = b.addExecutable(.{
+        .name = "echo-pack-browser",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/build_browser.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const package = b.addRunArtifact(pack);
+    package.addFileArg(b.path("browser/index.html"));
+    package.addFileArg(b.path("browser/styles.css"));
+    package.addFileArg(web.getEmittedBin());
+    package.addFileArg(b.path("browser/worker.js"));
+    package.addFileArg(b.path("browser/app.js"));
+    const page = package.addOutputFileArg("echo-viewer.html");
+    const install_page = b.addInstallFile(page, "share/echo-viewer.html");
+    const browser_step = b.step("browser", "Build the standalone offline browser trace viewer");
+    browser_step.dependOn(&install_page.step);
+
     const test_step = b.step("test", "Run tests");
 
     const mod_tests = b.addTest(.{ .root_module = mod });

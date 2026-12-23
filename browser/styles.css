@@ -1,0 +1,85 @@
+:root {
+  color-scheme: dark;
+  --base: #0c131d;
+  --panel: #152131;
+  --raised: #1d2d40;
+  --border: #35465b;
+  --ink: #eef5fc;
+  --subtle: #a7b8ca;
+  --mint: #81e2c7;
+  --amber: #ffce77;
+  --rose: #ff9eaa;
+  background: var(--base);
+  color: var(--ink);
+  font: 16px / 1.55 system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+body { max-width: 94rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3.5rem); }
+header { max-width: 44rem; margin-bottom: 1.4rem; }
+.eyebrow { color: var(--mint); font-weight: 700; font-size: .76rem; letter-spacing: .15em; }
+h1 { margin: .15rem 0 .45rem; line-height: 1.13; font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -.045em; }
+h2 { margin: 0 0 .75rem; font-size: 1.2rem; }
+p { margin: .4rem 0 .8rem; }
+header p:not(.eyebrow), #boot { color: var(--subtle); }
+button, input { font: inherit; }
+button, input::file-selector-button {
+  background: var(--raised);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  padding: .42rem .65rem;
+  border-radius: .42rem;
+}
+button:enabled:hover, input:enabled::file-selector-button:hover { border-color: var(--mint); }
+button:enabled, input:enabled::file-selector-button { cursor: pointer; }
+button:disabled, input:disabled { opacity: .56; }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.compare {
+  margin: 1rem 0;
+  padding: 1rem 1.25rem;
+  border-block: 1px solid var(--border);
+  background: var(--panel);
+}
+.compare h2 { display: inline-block; margin-right: .9rem; }
+.compare p { margin-bottom: 0; }
+.trace-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.trace-panel { background: var(--panel); min-width: 0; padding: 1rem; border: 1px solid var(--border); border-radius: .7rem; }
+.picker { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.picker label { width: 100%; color: var(--subtle); font-size: .85rem; }
+.picker input { max-width: min(25rem, 100%); min-width: 0; color: var(--subtle); font-size: .88rem; }
+.picker input::file-selector-button { margin-right: .55rem; }
+.filename { overflow-wrap: anywhere; color: var(--subtle); }
+.file-status { font-weight: 650; }
+[data-state="complete"] { color: var(--mint); }
+[data-state="incomplete"], [data-state="mismatch"] { color: var(--amber); }
+[data-state="corrupt"] { color: var(--rose); }
+.trace-summary {
+  display: grid;
+  grid-template-columns: minmax(8rem, auto) minmax(0, 1fr);
+  gap: .15rem .6rem;
+  font-size: .83rem;
+  margin: .9rem 0 1rem;
+}
+.trace-summary dt { color: var(--subtle); }
+.trace-summary dd { margin: 0; overflow-wrap: anywhere; }
+.pagination { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: .7rem 0; }
+.pagination span { color: var(--subtle); text-align: center; font-size: .83rem; }
+.event-scroll { max-height: 55vh; overflow: auto; border: 1px solid var(--border); border-radius: .35rem; }
+.events { border-collapse: collapse; width: 100%; font-size: .82rem; }
+.events th { position: sticky; top: 0; background: var(--raised); }
+.events th, .events td { vertical-align: top; text-align: left; padding: .42rem .5rem; border-bottom: 1px solid var(--border); }
+.events td:first-child { font-variant-numeric: tabular-nums; }
+.events .hex { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; color: var(--subtle); overflow-wrap: anywhere; min-width: 4rem; }
+.events small { white-space: normal; }
+.events .tick-start td { border-top: 1px solid #405972; }
+.events .checkpoint td:nth-child(3) { color: var(--mint); font-weight: 650; }
+.events .mismatch { background: #392e24; }
+.events .mismatch td:first-child { box-shadow: inset 3px 0 var(--amber); color: var(--amber); font-weight: 700; }
+@media (max-width: 58rem) {
+  .trace-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 27rem) {
+  .trace-panel { padding: .65rem; }
+  .trace-summary { grid-template-columns: 1fr; margin-top: .6rem; }
+  .trace-summary dd:not(:last-child) { margin-bottom: .3rem; }
+}
