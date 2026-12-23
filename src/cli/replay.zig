@@ -9,6 +9,7 @@ const orbit = @import("../orbit.zig");
 const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
+const stream_replay = @import("stream_replay.zig");
 const output = @import("output.zig");
 const relic = @import("relic.zig");
 const relic_host = @import("../relic/host.zig");
@@ -23,6 +24,7 @@ pub const usage =
     \\event, observation, and checkpoint digest against the recording.
     \\
     \\Options:
+    \\  --stream                    Use bounded-memory job-queue replay (no transcript)
     \\  --reverse-tie-at <tick>     Reverse equal-priority tie breaking at this tick
     \\  --transcript <path|->       Write canonical transcript to path (or '-' for stdout)
     \\  --relic <absolute path>     Pinned trusted executable for Relic traces
@@ -35,6 +37,7 @@ pub const usage =
 
 pub const Options = struct {
     path: []const u8,
+    stream: bool = false,
     reverse_tie_at: ?u64 = null,
     transcript_path: ?[]const u8 = null,
     relic_opts: relic.Options = .{},
@@ -48,6 +51,7 @@ pub const ParseOutcome = union(enum) {
 
 pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     var path: ?[]const u8 = null;
+    var stream = false;
     var reverse_tie_at: ?u64 = null;
     var transcript_path: ?[]const u8 = null;
     var relic_opts: relic.Options = .{};
@@ -56,6 +60,8 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     while (c.next()) |arg| {
         if (args_mod.isHelpFlag(arg)) {
             return .help;
+        } else if (std.mem.eql(u8, arg, "--stream")) {
+            stream = true;
         } else if (std.mem.eql(u8, arg, "--reverse-tie-at")) {
             reverse_tie_at = c.nextU64() catch return .{ .err = "invalid integer for --reverse-tie-at" };
         } else if (std.mem.eql(u8, arg, "--transcript")) {
@@ -74,6 +80,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     const p = path orelse return .{ .err = "missing required trace path" };
     return .{ .ok = .{
         .path = p,
+        .stream = stream,
         .reverse_tie_at = reverse_tie_at,
         .transcript_path = transcript_path,
         .relic_opts = relic_opts,
@@ -92,6 +99,14 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         },
         .ok => |o| o,
     };
+
+    if (opts.stream) {
+        if (opts.transcript_path != null or opts.relic_opts.present()) {
+            try err.writeAll("echo replay: --stream does not support transcripts or Relic options\n");
+            return exit.usage;
+        }
+        return stream_replay.run(gpa, io, opts.path, opts.reverse_tie_at, out, err);
+    }
 
     if (opts.transcript_path) |tpath| {
         if (!std.mem.eql(u8, tpath, "-") and try fs.samePath(gpa, io, opts.path, tpath)) {
@@ -354,4 +369,24 @@ test "run verifies an orbit trace" {
     const code = try run(gpa, io, &.{path}, &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, code);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "result: match\n") != null);
+}
+
+test "stream CLI preserves matched output and reports the first divergence" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var legacy: std.Io.Writer.Allocating = .init(gpa);
+    defer legacy.deinit();
+    var streamed: std.Io.Writer.Allocating = .init(gpa);
+    defer streamed.deinit();
+    var err: std.Io.Writer.Allocating = .init(gpa);
+    defer err.deinit();
+    const path = "fixtures/seeded-jobqueue.echo";
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{path}, &legacy.writer, &err.writer));
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--stream" }, &streamed.writer, &err.writer));
+    try std.testing.expectEqualStrings(legacy.written(), streamed.written());
+    streamed.clearRetainingCapacity();
+    try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{ path, "--reverse-tie-at", "6", "--stream" }, &streamed.writer, &err.writer));
+    try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "first_mismatch_tick: 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "expected_checkpoint: ") != null);
+    try std.testing.expectEqual(exit.usage, try run(gpa, io, &.{ path, "--stream", "--transcript", "-" }, &streamed.writer, &err.writer));
 }
