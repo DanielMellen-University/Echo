@@ -12,10 +12,7 @@ const fs = @import("fs.zig");
 const stream_replay = @import("stream_replay.zig");
 const output = @import("output.zig");
 const relic = @import("relic.zig");
-const relic_host = @import("../relic/host.zig");
-const relic_record = @import("../relic/record.zig");
 const relic_schema = @import("../relic/schema.zig");
-const relic_verify = @import("../relic/verify.zig");
 
 pub const usage =
     \\Usage: echo replay <trace.echo> [options]
@@ -156,7 +153,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         }
     }
     var verdict = if (is_relic)
-        runRelic(gpa, io, &trace, opts.relic_opts) catch |e| return relic.report("replay", e, err)
+        relic.replayTrace(gpa, io, &trace, opts.relic_opts) catch |e| return relic.report("replay", e, err)
     else
         (if (trace.header.?.schema_id == orbit.schema_id)
             orbit.verify(gpa, &trace)
@@ -221,20 +218,6 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         }
     }
     return exit.ok;
-}
-
-fn runRelic(gpa: std.mem.Allocator, io: Io, trace: *const format.Trace, opts: relic.Options) !replay_mod.Verdict {
-    _ = try relic_verify.validate(trace);
-    const executable = opts.executable orelse return error.RelicOptionsRequired;
-    const local = try relic.Local.read(gpa, io, opts);
-    defer local.deinit(gpa);
-    const digest = try relic_verify.requireInvocation(gpa, trace, local.source, local.invocation);
-    var recorded = try replay_mod.run.fromTrace(gpa, trace);
-    errdefer recorded.deinit();
-    const captured = try relic_host.execute(gpa, io, executable, local.source, local.invocation);
-    defer captured.deinit(gpa);
-    const replayed = try relic_record.makeInvocation(gpa, digest, local.invocation, captured.output());
-    return .{ .recorded = recorded, .replayed = replayed };
 }
 
 test "replay keeps options for an explicitly selected Relic invocation" {
