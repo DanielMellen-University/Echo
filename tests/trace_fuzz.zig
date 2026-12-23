@@ -276,3 +276,16 @@ test "complete traces stop at their own end when ordinary bytes follow" {
         }
     }
 }
+
+test "unrelated short data terminates with bounded diagnostics" {
+    var harness = try Harness.init();
+    defer harness.deinit();
+    var buffer: [128]u8 = undefined;
+    for ([_]u8{ 0, 0xff, 0xa5 }) |value| {
+        @memset(&buffer, value);
+        for (0..buffer.len + 1) |n| {
+            errdefer std.debug.print("short ordinary data: byte={x} length={d}\n", .{ value, n });
+            try harness.check(buffer[0..n], .corrupt);
+        }
+    }
+}
