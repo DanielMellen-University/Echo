@@ -82,3 +82,59 @@ test "file source is independent of previous positional reads" {
     try file.source().readAll(0, &got);
     try std.testing.expectEqualStrings("header", &got);
 }
+
+/// An I/O reader over an immutable half-open range. Consumption by a
+/// decoder cannot pass the range end, even when the source has more bytes.
+pub const Range = struct {
+    source_: Source,
+    next: usize,
+    end: usize,
+    reader: std.Io.Reader,
+
+    pub fn init(src: Source, first: usize, end: usize, buffer: []u8) Range {
+        std.debug.assert(first <= end and end <= src.len);
+        return .{
+            .source_ = src,
+            .next = first,
+            .end = end,
+            .reader = .{ .vtable = &.{ .stream = stream }, .buffer = buffer, .seek = 0, .end = 0 },
+        };
+    }
+
+    pub fn consumedPosition(self: *const Range) usize {
+        return self.next - self.reader.bufferedLen();
+    }
+
+    fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *Range = @fieldParentPtr("reader", r);
+        if (self.next == self.end) return error.EndOfStream;
+        var scratch: [4096]u8 = undefined;
+        const available = @min(limit.toInt() orelse self.end - self.next, self.end - self.next);
+        const room = w.buffer.len - w.end;
+        if (room > 0) {
+            const n = @min(room, available);
+            try self.source_.readAll(self.next, w.buffer[w.end..][0..n]);
+            w.end += n;
+            self.next += n;
+            return n;
+        }
+        const n = @min(scratch.len, available);
+        try self.source_.readAll(self.next, scratch[0..n]);
+        const written = try w.write(scratch[0..n]);
+        self.next += written;
+        return written;
+    }
+};
+
+test "range buffers a prefix without consuming past its end" {
+    const mem = Memory{ .data = "before:ABCDE:after", .max_read = 2 };
+    var buffer: [4]u8 = undefined;
+    var range = Range.init(mem.source(), 7, 12, &buffer);
+    try std.testing.expectEqualStrings("AB", try range.reader.peek(2));
+    try std.testing.expectEqual(@as(usize, 7), range.consumedPosition());
+    var all: [5]u8 = undefined;
+    try range.reader.readSliceAll(&all);
+    try std.testing.expectEqualStrings("ABCDE", &all);
+    try std.testing.expectEqual(@as(usize, 12), range.consumedPosition());
+    try std.testing.expectError(error.EndOfStream, range.reader.takeByte());
+}
