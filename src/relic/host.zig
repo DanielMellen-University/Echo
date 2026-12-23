@@ -38,14 +38,31 @@ pub const Captured = struct {
     }
 };
 
-pub fn readSource(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
-    const file = try Io.Dir.cwd().statFile(io, path, .{});
-    if (file.kind != .file) return error.SourceMustBeRegularFile;
-    if (file.size > input.max_source_bytes) return error.SourceTooLarge;
-    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(input.max_source_bytes)) catch |e| switch (e) {
-        error.StreamTooLong => error.SourceTooLarge,
-        else => e,
+fn readBoundedFile(
+    gpa: std.mem.Allocator,
+    io: Io,
+    path: []const u8,
+    maximum: usize,
+    not_regular: anyerror,
+    too_large: anyerror,
+) ![]u8 {
+    const cwd = Io.Dir.cwd();
+    const file = try cwd.statFile(io, path, .{});
+    if (file.kind != .file) return not_regular;
+    if (file.size > maximum) return too_large;
+    // Zig's limited read must observe EOF before its budget is exhausted.
+    // Allow one extra byte for that check, even if the file grows after stat.
+    const bytes = cwd.readFileAlloc(io, path, gpa, .limited(maximum + 1)) catch |e| switch (e) {
+        error.StreamTooLong => return too_large,
+        else => return e,
     };
+    errdefer gpa.free(bytes);
+    if (bytes.len > maximum) return too_large;
+    return bytes;
+}
+
+pub fn readSource(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
+    return readBoundedFile(gpa, io, path, input.max_source_bytes, error.SourceMustBeRegularFile, error.SourceTooLarge);
 }
 
 /// Executes only the byte snapshot supplied by the caller in its scratch cwd.
@@ -104,11 +121,31 @@ test "source reads are bounded and reject directories" {
 }
 
 pub fn readStdin(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
-    const file = try Io.Dir.cwd().statFile(io, path, .{});
-    if (file.kind != .file) return error.StdinMustBeRegularFile;
-    if (file.size > input.max_stdin_bytes) return error.RelicStdinTooLarge;
-    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(input.max_stdin_bytes)) catch |e| switch (e) {
-        error.StreamTooLong => error.RelicStdinTooLarge,
-        else => return e,
-    };
+    return readBoundedFile(gpa, io, path, input.max_stdin_bytes, error.StdinMustBeRegularFile, error.RelicStdinTooLarge);
+}
+
+test "source and stdin accept the exact byte cap and reject one extra byte" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fs.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path, "boundary" });
+    defer gpa.free(path);
+    const buffer = try gpa.alloc(u8, input.max_source_bytes + 1);
+    defer gpa.free(buffer);
+    @memset(buffer, 'x');
+
+    inline for (.{
+        .{ readSource, input.max_source_bytes, error.SourceTooLarge },
+        .{ readStdin, input.max_stdin_bytes, error.RelicStdinTooLarge },
+    }) |test_case| {
+        const read = test_case[0];
+        const maximum = test_case[1];
+        try tmp.dir.writeFile(io, .{ .sub_path = "boundary", .data = buffer[0..maximum] });
+        const actual = try read(gpa, io, path);
+        defer gpa.free(actual);
+        try std.testing.expectEqualSlices(u8, buffer[0..maximum], actual);
+        try tmp.dir.writeFile(io, .{ .sub_path = "boundary", .data = buffer[0 .. maximum + 1] });
+        try std.testing.expectError(test_case[2], read(gpa, io, path));
+    }
 }
