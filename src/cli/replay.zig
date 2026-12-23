@@ -21,7 +21,7 @@ pub const usage =
     \\event, observation, and checkpoint digest against the recording.
     \\
     \\Options:
-    \\  --stream                    Use bounded-memory job-queue replay (no transcript)
+    \\  --stream                    Read and replay in bounded memory
     \\  --reverse-tie-at <tick>     Reverse equal-priority tie breaking at this tick
     \\  --transcript <path|->       Write canonical transcript to path (or '-' for stdout)
     \\  --relic <absolute path>     Pinned trusted executable for Relic traces
@@ -97,20 +97,14 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         .ok => |o| o,
     };
 
-    if (opts.stream) {
-        if (opts.transcript_path != null or opts.relic_opts.present()) {
-            try err.writeAll("echo replay: --stream does not support transcripts or Relic options\n");
-            return exit.usage;
-        }
-        return stream_replay.run(gpa, io, opts.path, opts.reverse_tie_at, out, err);
-    }
-
     if (opts.transcript_path) |tpath| {
         if (!std.mem.eql(u8, tpath, "-") and try fs.samePath(gpa, io, opts.path, tpath)) {
             try err.print("echo replay: --transcript '{s}' names the input trace\n", .{tpath});
             return exit.usage;
         }
     }
+
+    if (opts.stream) return stream_replay.run(gpa, io, opts.path, opts.reverse_tie_at, opts.transcript_path, opts.relic_opts, out, err);
 
     const data = fs.readAll(gpa, io, opts.path) catch |e| {
         if (e == error.OutOfMemory) return e;
@@ -333,5 +327,13 @@ test "stream CLI preserves matched output and reports the first divergence" {
     try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{ path, "--reverse-tie-at", "6", "--stream" }, &streamed.writer, &err.writer));
     try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "first_mismatch_tick: 6\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "expected_checkpoint: ") != null);
-    try std.testing.expectEqual(exit.usage, try run(gpa, io, &.{ path, "--stream", "--transcript", "-" }, &streamed.writer, &err.writer));
+    legacy.clearRetainingCapacity();
+    try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{ path, "--reverse-tie-at", "6" }, &legacy.writer, &err.writer));
+    try std.testing.expectEqualStrings(legacy.written(), streamed.written());
+
+    legacy.clearRetainingCapacity();
+    streamed.clearRetainingCapacity();
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--transcript", "-" }, &legacy.writer, &err.writer));
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--stream", "--transcript", "-" }, &streamed.writer, &err.writer));
+    try std.testing.expectEqualStrings(legacy.written(), streamed.written());
 }
