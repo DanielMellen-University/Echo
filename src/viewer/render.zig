@@ -6,6 +6,7 @@
 const std = @import("std");
 const format = @import("../format.zig");
 const transcript = @import("../replay/transcript.zig");
+const Model = @import("model.zig").Model;
 
 const hex_digits = "0123456789abcdef";
 
@@ -104,6 +105,96 @@ pub fn writeTruncated(writer: anytype, text: []const u8, width: usize) !void {
     try writer.writeAll("...");
 }
 
+pub const Options = struct {
+    /// Name of the listed trace, usually its path.
+    title: []const u8,
+    /// Name of the compared trace, when there is a comparison.
+    compare_title: ?[]const u8 = null,
+};
+
+/// Writes the listing header: trace name, reader status, format, and
+/// event counts. Incomplete and corrupt traces name the reason and the
+/// first bad offset, like `echo inspect`, and the listing that follows
+/// holds the verified prefix.
+pub fn writeHeader(writer: anytype, model: Model, options: Options) !void {
+    const trace = model.trace;
+    try writer.print("trace: {s}\n", .{options.title});
+    try writer.print("status: {s}\n", .{@tagName(trace.status)});
+    if (trace.reason != .none) {
+        try writer.print("reason: {s}\n", .{@tagName(trace.reason)});
+    }
+    if (trace.first_bad_offset) |off| {
+        try writer.print("first_bad_offset: {d}\n", .{off});
+    }
+    if (trace.status != .complete) {
+        try writer.print("verified_end_offset: {d}\n", .{trace.verified_end_offset});
+    }
+    if (trace.info.major != 0) {
+        try writer.print("format: {d}.{d} compression: {s} digest: {s}\n", .{
+            trace.info.major,
+            trace.info.minor,
+            @tagName(trace.info.compression),
+            digestLabel(trace),
+        });
+    }
+    if (trace.header) |h| {
+        try writer.print("header: producer={d}.{d} schema={d}.{d} tick_unit={d} seed={d}\n", .{
+            h.producer_id,
+            h.producer_version,
+            h.schema_id,
+            h.schema_version,
+            h.tick_unit,
+            h.seed,
+        });
+    }
+    try writer.print(
+        "events: {d} (inputs: {d}, observations: {d}, checkpoints: {d}, skipped_optional: {d})\n",
+        .{
+            trace.tally.events,
+            trace.tally.inputs,
+            trace.tally.observations,
+            trace.tally.checkpoints,
+            trace.tally.skipped_optional,
+        },
+    );
+    try writer.print("ticks: {d} final_tick: {d}\n", .{ model.tickCount(), trace.tally.finalTick() });
+}
+
+fn digestLabel(trace: *const format.Trace) []const u8 {
+    return switch (trace.info.digest) {
+        .none => "none",
+        .missing => "sha256 missing",
+        .verified => "sha256 verified",
+        .mismatch => "sha256 mismatch",
+    };
+}
+
+/// Writes a tick group header line without a trailing newline.
+pub fn writeTickHeader(writer: anytype, tick: u64) !void {
+    try writer.print("tick {d}", .{tick});
+}
+
+/// Writes the whole listing: header, then every verified event grouped
+/// under its tick. This is the non-interactive output, so it carries no
+/// cursor marker and no ANSI styling.
+pub fn writeStatic(writer: anytype, model: Model, options: Options) !void {
+    try writeHeader(writer, model, options);
+    if (model.isEmpty()) {
+        try writer.writeAll("no verified events\n");
+        return;
+    }
+    var prev_tick: ?u64 = null;
+    for (model.events()) |te| {
+        if (prev_tick == null or prev_tick.? != te.event.tick) {
+            try writeTickHeader(writer, te.event.tick);
+            try writer.writeAll("\n");
+            prev_tick = te.event.tick;
+        }
+        try writeEventLine(writer, te, .{});
+        try writer.writeAll("\n");
+    }
+}
+
 fn renderLine(te: format.reader.TraceEvent, options: LineOptions) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();
@@ -199,4 +290,97 @@ test "writeTruncated cuts long text and keeps utf-8 whole" {
     // would split it, so the cut backs off to 4.
     try writeTruncated(&aw.writer, "abcd\xc3\xa9xyz", 8);
     try std.testing.expectEqualStrings("abcd...", aw.written());
+}
+
+/// Builds a small complete trace and reads it back for listing tests.
+fn listingTrace(gpa: std.mem.Allocator) !struct { data: []u8, trace: format.Trace } {
+    var w = try format.Writer.init(gpa, .{ .header = .{ .producer_id = 1, .schema_id = 1, .seed = 6 } });
+    defer w.deinit();
+    try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = &.{0x01} });
+    try w.append(.{ .class = .checkpoint, .tick = 0, .ordinal = 1, .payload = &.{ 0xaa, 0xbb } });
+    try w.append(.{ .class = .observation, .tick = 2, .ordinal = 0, .payload = &.{0x02} });
+    try w.append(.{ .class = .checkpoint, .tick = 2, .ordinal = 1, .payload = &.{ 0xcc, 0xdd } });
+    const data = try w.finish();
+    errdefer gpa.free(data);
+    return .{ .data = data, .trace = try format.read(gpa, data) };
+}
+
+test "static listing groups events by tick under a header" {
+    const gpa = std.testing.allocator;
+    var sample = try listingTrace(gpa);
+    defer gpa.free(sample.data);
+    defer sample.trace.deinit(gpa);
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeStatic(&aw.writer, Model.init(&sample.trace), .{ .title = "clean.echo" });
+    const want =
+        \\trace: clean.echo
+        \\status: complete
+        \\format: 1.0 compression: none digest: none
+        \\header: producer=1.1 schema=1.1 tick_unit=1 seed=6
+        \\events: 4 (inputs: 1, observations: 1, checkpoints: 2, skipped_optional: 0)
+        \\ticks: 2 final_tick: 2
+        \\tick 0
+        \\  0 0 input 01
+        \\  0 1 checkpoint aabb
+        \\tick 2
+        \\  2 0 observation 02
+        \\  2 1 checkpoint ccdd
+        \\
+    ;
+    try std.testing.expectEqualStrings(want, aw.written());
+}
+
+test "static listing of an incomplete trace shows the verified prefix" {
+    const gpa = std.testing.allocator;
+    var sample = try listingTrace(gpa);
+    defer gpa.free(sample.data);
+    defer sample.trace.deinit(gpa);
+
+    var cut = try format.read(gpa, sample.data[0 .. sample.data.len - 2]);
+    defer cut.deinit(gpa);
+    try std.testing.expectEqual(format.Status.incomplete, cut.status);
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeStatic(&aw.writer, Model.init(&cut), .{ .title = "cut.echo" });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "status: incomplete\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "reason: unverified_tail\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "first_bad_offset: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "verified_end_offset: ") != null);
+    // The event chunk verified, so its events are still listed.
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "tick 0\n") != null);
+}
+
+test "static listing of a corrupt trace with no events says so" {
+    const gpa = std.testing.allocator;
+    var trace = try format.read(gpa, "NOT_ECHO_HEADER_BYTES_AT_ALL_0123456789");
+    defer trace.deinit(gpa);
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeStatic(&aw.writer, Model.init(&trace), .{ .title = "bad.echo" });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "status: corrupt\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "reason: bad_magic\n") != null);
+    try std.testing.expect(std.mem.endsWith(u8, aw.written(), "no verified events\n"));
+}
+
+test "static listing shows format 2.0 compression and digest" {
+    const gpa = std.testing.allocator;
+    var sample = try listingTrace(gpa);
+    defer gpa.free(sample.data);
+    defer sample.trace.deinit(gpa);
+
+    const v2 = try format.container.encodeV2(gpa, sample.data);
+    defer gpa.free(v2);
+    var trace = try format.read(gpa, v2);
+    defer trace.deinit(gpa);
+    try std.testing.expectEqual(format.Status.complete, trace.status);
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeStatic(&aw.writer, Model.init(&trace), .{ .title = "compact.echo" });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "format: 2.0 compression: deflate digest: sha256 verified\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "tick 2\n") != null);
 }
