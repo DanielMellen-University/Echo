@@ -431,3 +431,89 @@ test "Orbit stream replay matches both containers and detects a recorded differe
     try std.testing.expectEqualSlices(u8, b.expectedCheckpoint().?, a.expected_checkpoint.?);
     try std.testing.expectEqualSlices(u8, b.actualCheckpoint().?, &a.actual_checkpoint.?);
 }
+
+/// Relic has exactly three non-optional records with finite schema limits.
+/// Keep only those three so the existing explicit-invocation verifier can
+/// run unchanged. Arbitrarily many optional records never enter the arena.
+pub const RelicRecords = struct {
+    arena: std.heap.ArenaAllocator,
+    trace: format.Trace,
+
+    pub fn deinit(self: *RelicRecords) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    pub fn collect(gpa: std.mem.Allocator, src: Source, prepared: Prepared) !RelicRecords {
+        const schema = @import("../relic/schema.zig");
+        const invocation = @import("../relic/input.zig");
+        const observation = @import("../relic/observation.zig");
+        const verifier = @import("../relic/verify.zig");
+        if (prepared.summary.status != .complete) return error.TraceNotComplete;
+        if (!schema.matches(prepared.summary.header orelse return error.RelicSchemaMismatch)) return error.RelicSchemaMismatch;
+        var out = RelicRecords{ .arena = .init(gpa), .trace = prepared.summary };
+        errdefer out.deinit();
+        const alloc = out.arena.allocator();
+        var body: io_stream.BodyReader = undefined;
+        var scanner = prepared.plan.scanner(gpa, body.init(src, prepared.plan));
+        defer scanner.deinit();
+        var cursor = io_stream.EventCursor{ .scanner = &scanner };
+        while (try cursor.next()) |r| {
+            if (r.event.isOptional()) continue;
+            const maximum: usize = switch (out.trace.events.items.len) {
+                0 => @sizeOf(invocation.Digest) + 2 + invocation.max_args * 2 + invocation.max_arg_bytes + 4 + invocation.max_stdin_bytes,
+                1 => 9 + 2 * observation.max_stream_bytes,
+                2 => @sizeOf(invocation.Digest),
+                else => return error.MalformedRelicTrace,
+            };
+            if (r.event.payload.len > maximum) return error.MalformedRelicTrace;
+            var owned = r;
+            owned.event.payload = try alloc.dupe(u8, r.event.payload);
+            try out.trace.events.append(alloc, owned);
+        }
+        if (scanner.trace.status != .complete) return error.ReadFailed;
+        _ = try verifier.validate(&out.trace);
+        return out;
+    }
+};
+
+test "streaming Relic retains only three bounded records and preserves invocation checks" {
+    const gpa = std.testing.allocator;
+    const relic_input = @import("../relic/input.zig");
+    const relic_record = @import("../relic/record.zig");
+    const relic_schema = @import("../relic/schema.zig");
+    const relic_verify = @import("../relic/verify.zig");
+    const program = "synthetic source identity";
+    const inv = relic_input.Invocation{ .args = &.{"test"}, .stdin = "test stdin" };
+    var rec = try relic_record.makeInvocation(gpa, try relic_input.fingerprint(program), inv, .{
+        .exit_code = 7,
+        .stdout = "synthetic output",
+        .stderr = "",
+    });
+    defer rec.deinit();
+    var w = try format.Writer.init(gpa, .{ .header = relic_schema.header, .max_chunk_payload = 4096 });
+    defer w.deinit();
+    for (rec.items()) |r| {
+        try w.append(.{ .class = r.class, .tick = r.tick, .ordinal = r.ordinal, .payload = r.payload });
+    }
+    const extension: format.Class = @fromBackingInt(@intCast(0x40));
+    for (0..8192) |i| try w.append(.{ .class = extension, .flags = format.event.flag_optional, .tick = i + 2, .ordinal = 0, .payload = "unretained optional test bytes" });
+    const raw = try w.finish();
+    defer gpa.free(raw);
+    const v2 = try format.container.encodeV2(gpa, raw);
+    defer gpa.free(v2);
+    const storage = try gpa.alloc(u8, 64 * 1024);
+    defer gpa.free(storage);
+    for ([_][]const u8{ raw, v2 }) |container| {
+        var fixed = std.heap.FixedBufferAllocator.init(storage);
+        const b = fixed.allocator();
+        const mem = format.source.Memory{ .data = container };
+        var records = try RelicRecords.collect(b, mem.source(), try prepare(b, mem.source()));
+        defer records.deinit();
+        try std.testing.expectEqual(@as(usize, 3), records.trace.events.items.len);
+        try std.testing.expectEqual(@as(u64, 8192), records.trace.tally.skipped_optional);
+        _ = try relic_verify.requireInvocation(b, &records.trace, program, inv);
+        try std.testing.expectError(error.RelicSourceMismatch, relic_verify.requireInvocation(b, &records.trace, "changed", inv));
+        try std.testing.expectError(error.RelicInvocationMismatch, relic_verify.requireInvocation(b, &records.trace, program, .{}));
+    }
+}
