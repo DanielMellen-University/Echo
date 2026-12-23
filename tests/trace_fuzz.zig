@@ -25,20 +25,35 @@ const seeds = [_]Seed{
 const max_reader_memory = 2 * 1024 * 1024;
 
 fn expectBoundedRead(bytes: []const u8, status: ?format.Status) !void {
-    if (bytes.len > max_fixture_bytes) return error.OverBudgetCase;
-    const heap = std.testing.allocator;
-    const backing = try heap.alloc(u8, max_reader_memory);
-    defer heap.free(backing);
-    var budget = std.heap.FixedBufferAllocator.init(backing);
-    const ally = budget.allocator();
-    var trace = try format.read(ally, bytes);
-    defer trace.deinit(ally);
-    if (status) |expected| try std.testing.expectEqual(expected, trace.status);
-    try checkClassification(bytes.len, &trace);
-    try checkChunkBoundaries(bytes, &trace);
-    try checkEventBoundaries(bytes, &trace);
-    try checkTallyAndOrder(&trace);
+    var harness = try Harness.init();
+    defer harness.deinit();
+    try harness.check(bytes, status);
 }
+
+const Harness = struct {
+    backing: []u8,
+
+    fn init() !Harness {
+        return .{ .backing = try std.testing.allocator.alloc(u8, max_reader_memory) };
+    }
+
+    fn deinit(self: Harness) void {
+        std.testing.allocator.free(self.backing);
+    }
+
+    fn check(self: Harness, bytes: []const u8, status: ?format.Status) !void {
+        if (bytes.len > max_fixture_bytes) return error.OverBudgetCase;
+        var budget = std.heap.FixedBufferAllocator.init(self.backing);
+        const ally = budget.allocator();
+        var trace = try format.read(ally, bytes);
+        defer trace.deinit(ally);
+        if (status) |expected| try std.testing.expectEqual(expected, trace.status);
+        try checkClassification(bytes.len, &trace);
+        try checkChunkBoundaries(bytes, &trace);
+        try checkEventBoundaries(bytes, &trace);
+        try checkTallyAndOrder(&trace);
+    }
+};
 
 fn checkClassification(file_len: usize, trace: *const format.Trace) !void {
     const logical_len = if (trace.owned) |decoded| decoded.len else file_len;
@@ -149,5 +164,21 @@ test "derive equivalent v2 corpus seeds from valid repository fixtures" {
         try std.testing.expectEqual(format.Status.complete, trace.status);
         try std.testing.expectEqual(@as(u16, 2), trace.info.major);
         try std.testing.expectEqual(packed_bytes.len, trace.verified_end_offset);
+    }
+}
+
+test "v1 strict prefixes never masquerade as a complete trace" {
+    const ally = std.testing.allocator;
+    var harness = try Harness.init();
+    defer harness.deinit();
+    for (seeds) |seed| {
+        if (seed.status != .complete) continue;
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        for (0..bytes.len) |n| {
+            errdefer std.debug.print("v1 prefix: {s} length={d}\\n", .{ seed.path, n });
+            const expected: format.Status = if (n < format.layout.file_header_len) .corrupt else .incomplete;
+            try harness.check(bytes[0..n], expected);
+        }
     }
 }
