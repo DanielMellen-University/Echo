@@ -15,6 +15,12 @@
   </header>
   <main>
     <p id="boot" role="status">Starting the offline trace reader…</p>
+    <section class="compare" aria-labelledby="compare-title">
+      <h2 id="compare-title">Compare two traces</h2>
+      <button id="compare" type="button" disabled>Find first mismatch</button>
+      <button id="jump" type="button" hidden>Jump to mismatch</button>
+      <p id="comparison-status" role="status">Load two complete traces to compare.</p>
+    </section>
     <div class="trace-grid">
     <section class="trace-panel" id="left-panel" aria-labelledby="left-title">
       <h2 id="left-title">Baseline</h2>

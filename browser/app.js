@@ -224,13 +224,78 @@
     };
   }
 
+  function bindComparison(reader, limits) {
+    const button = element("compare");
+    const jump = element("jump");
+    const status = element("comparison-status");
+    let generation = 0;
+    let result = null;
+    const left = makePanel("left", 0, reader, limits, clearResult);
+    const right = makePanel("right", 1, reader, limits, clearResult);
+
+    function clearResult() {
+      ++generation;
+      result = null;
+      left.highlight(null);
+      right.highlight(null);
+      jump.hidden = true;
+      const ready = left.isComplete() && right.isComplete();
+      button.disabled = !ready;
+      status.dataset.state = "";
+      status.textContent = ready ? "Both traces are ready to compare." :
+        left.hasTrace() && right.hasTrace() ? "Only complete traces can be compared." : "Load two complete traces to compare.";
+    }
+
+    async function jumpToResult() {
+      if (!result) return;
+      await Promise.all([left.jump(result.left_index), right.jump(result.right_index)]);
+    }
+
+    button.addEventListener("click", async () => {
+      const active = ++generation;
+      button.disabled = true;
+      jump.hidden = true;
+      status.dataset.state = "";
+      status.textContent = "Comparing verified events…";
+      try {
+        const found = await reader.send("compare");
+        if (active !== generation) return;
+        if (found.error_code) throw new Error(messages[found.error_code] || "Comparison failed.");
+        if (found.status === "mismatch") {
+          result = found;
+          status.dataset.state = "mismatch";
+          status.textContent = "First mismatch at tick " + found.tick;
+          left.highlight(found.tick);
+          right.highlight(found.tick);
+          jump.hidden = false;
+          await jumpToResult();
+        } else {
+          result = null;
+          left.highlight(null);
+          right.highlight(null);
+          status.dataset.state = found.status === "match" ? "complete" : "corrupt";
+          status.textContent = {
+            match: "The traces match.",
+            schema_mismatch: "These traces use different schemas and cannot be compared.",
+            invalid_relic: "A Relic trace has invalid required records and cannot be compared.",
+            incomplete_or_corrupt: "Only complete traces can be compared.",
+          }[found.status] || "Comparison unavailable.";
+        }
+      } catch (error) {
+        if (active === generation) status.textContent = error.message || "Comparison failed.";
+      } finally {
+        if (active === generation) button.disabled = !(left.isComplete() && right.isComplete());
+      }
+    });
+    jump.addEventListener("click", () => void jumpToResult());
+  }
+
   async function start() {
     try {
       const reader = createWorker();
       const limits = await reader.init;
       boot.textContent = "Reader ready. Choose a trace to inspect.";
-      makePanel("left", 0, reader, limits);
-      makePanel("right", 1, reader, limits);
+      bindComparison(reader, limits);
     } catch (error) {
       boot.textContent = error.message || "Could not start the offline reader.";
     }
