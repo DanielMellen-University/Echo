@@ -10,16 +10,25 @@ const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
 const output = @import("output.zig");
+const relic = @import("relic.zig");
+const relic_host = @import("../relic/host.zig");
+const relic_record = @import("../relic/record.zig");
+const relic_schema = @import("../relic/schema.zig");
+const relic_verify = @import("../relic/verify.zig");
 
 pub const usage =
     \\Usage: echo replay <trace.echo> [options]
     \\
-    \\Replays a complete job queue trace on the virtual clock and verifies every
+    \\Replays a complete trace with its producer and verifies every
     \\event, observation, and checkpoint digest against the recording.
     \\
     \\Options:
     \\  --reverse-tie-at <tick>     Reverse equal-priority tie breaking at this tick
     \\  --transcript <path|->       Write canonical transcript to path (or '-' for stdout)
+    \\  --relic <absolute path>     Pinned trusted executable for Relic traces
+    \\  --program <path>            Local source; must match the trace fingerprint
+    \\  --stdin <path>              Same finite stdin file used for recording
+    \\  -- <args...>                Same literal program arguments (last option)
     \\  -h, --help                  Print this help
     \\
 ;
@@ -28,6 +37,7 @@ pub const Options = struct {
     path: []const u8,
     reverse_tie_at: ?u64 = null,
     transcript_path: ?[]const u8 = null,
+    relic_opts: relic.Options = .{},
 };
 
 pub const ParseOutcome = union(enum) {
@@ -40,6 +50,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     var path: ?[]const u8 = null;
     var reverse_tie_at: ?u64 = null;
     var transcript_path: ?[]const u8 = null;
+    var relic_opts: relic.Options = .{};
 
     var c = args_mod.Cursor.init(argv);
     while (c.next()) |arg| {
@@ -49,6 +60,8 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
             reverse_tie_at = c.nextU64() catch return .{ .err = "invalid integer for --reverse-tie-at" };
         } else if (std.mem.eql(u8, arg, "--transcript")) {
             transcript_path = c.nextValue() catch return .{ .err = "missing value for --transcript" };
+        } else if (relic_opts.parse(arg, &c) catch return .{ .err = "missing or duplicate Relic option value" }) {
+            continue;
         } else if (std.mem.startsWith(u8, arg, "-")) {
             return .{ .err = "unknown option" };
         } else if (path == null) {
@@ -63,6 +76,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
         .path = p,
         .reverse_tie_at = reverse_tie_at,
         .transcript_path = transcript_path,
+        .relic_opts = relic_opts,
     } };
 }
 
@@ -109,28 +123,48 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         return exit.fromStatus(trace.status);
     }
 
-    var verdict = (if (trace.header.?.schema_id == orbit.schema_id)
-        orbit.verify(gpa, &trace)
-    else
-        replay_mod.verify(gpa, &trace, .{ .reverse_tie_at = opts.reverse_tie_at })) catch |e| {
-        switch (e) {
-            error.SchemaMismatch => {
-                const h = trace.header.?;
-                try err.print("echo replay: unsupported schema {d}.{d} (expected 1.1 or 2.1)\n", .{ h.schema_id, h.schema_version });
-                return exit.corrupt;
-            },
-            error.BadInput => {
-                try err.writeAll("echo replay: malformed input payload\n");
-                return exit.corrupt;
-            },
-            error.TooLarge => {
-                try err.writeAll("echo replay: trace exceeds adapter limits\n");
-                return exit.corrupt;
-            },
-            error.TraceNotComplete => return exit.incomplete,
-            else => return e,
+    const is_relic = trace.header.?.schema_id == relic_schema.schema_id;
+    if (is_relic and opts.reverse_tie_at != null) {
+        try err.writeAll("echo replay: --reverse-tie-at is not a Relic option\n");
+        return exit.usage;
+    }
+    if (!is_relic and opts.relic_opts.present()) {
+        try err.writeAll("echo replay: Relic options require a Relic trace\n");
+        return exit.usage;
+    }
+    if (is_relic) {
+        if (opts.transcript_path) |path| {
+            if (!std.mem.eql(u8, path, "-") and try opts.relic_opts.aliasesOutput(gpa, io, path)) {
+                try err.writeAll("echo replay: --transcript aliases a Relic input file\n");
+                return exit.usage;
+            }
         }
-    };
+    }
+    var verdict = if (is_relic)
+        runRelic(gpa, io, &trace, opts.relic_opts) catch |e| return relic.report("replay", e, err)
+    else
+        (if (trace.header.?.schema_id == orbit.schema_id)
+            orbit.verify(gpa, &trace)
+        else
+            replay_mod.verify(gpa, &trace, .{ .reverse_tie_at = opts.reverse_tie_at })) catch |e| {
+            switch (e) {
+                error.SchemaMismatch => {
+                    const h = trace.header.?;
+                    try err.print("echo replay: unsupported schema {d}.{d} (expected 1.1, 2.1, or 3.1)\n", .{ h.schema_id, h.schema_version });
+                    return exit.corrupt;
+                },
+                error.BadInput => {
+                    try err.writeAll("echo replay: malformed input payload\n");
+                    return exit.corrupt;
+                },
+                error.TooLarge => {
+                    try err.writeAll("echo replay: trace exceeds adapter limits\n");
+                    return exit.corrupt;
+                },
+                error.TraceNotComplete => return exit.incomplete,
+                else => return e,
+            }
+        };
     defer verdict.deinit();
 
     const transcript_to_stdout = if (opts.transcript_path) |tp| std.mem.eql(u8, tp, "-") else false;
@@ -168,6 +202,28 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         }
     }
     return exit.ok;
+}
+
+fn runRelic(gpa: std.mem.Allocator, io: Io, trace: *const format.Trace, opts: relic.Options) !replay_mod.Verdict {
+    _ = try relic_verify.validate(trace);
+    const executable = opts.executable orelse return error.RelicOptionsRequired;
+    const local = try relic.Local.read(gpa, io, opts);
+    defer local.deinit(gpa);
+    const digest = try relic_verify.requireInvocation(gpa, trace, local.source, local.invocation);
+    var recorded = try replay_mod.run.fromTrace(gpa, trace);
+    errdefer recorded.deinit();
+    const captured = try relic_host.execute(gpa, io, executable, local.source, local.invocation);
+    defer captured.deinit(gpa);
+    const replayed = try relic_record.makeInvocation(gpa, digest, local.invocation, captured.output());
+    return .{ .recorded = recorded, .replayed = replayed };
+}
+
+test "replay keeps options for an explicitly selected Relic invocation" {
+    const o = parseOptions(&.{ "demo.echo", "--relic", "/bin/relic", "--program", "local.relic", "--stdin", "input.txt", "--", "--help" });
+    try std.testing.expectEqualStrings("local.relic", o.ok.relic_opts.program.?);
+    try std.testing.expectEqualStrings("input.txt", o.ok.relic_opts.stdin_path.?);
+    try std.testing.expectEqualStrings("--help", o.ok.relic_opts.argv.?[0]);
+    try std.testing.expect(parseOptions(&.{ "demo.echo", "--relic" }) == .err);
 }
 
 test "parseOptions handles trace path, flags, help, and errors" {

@@ -75,7 +75,7 @@ pub fn report(command: []const u8, failure: anyerror, err: anytype) !u8 {
         error.RelicOptionsRequired => "provide --relic <absolute executable> and --program <local source>",
         error.RelicSourceMismatch => "local source does not match the trace; Relic was not run",
         error.RelicInvocationMismatch => "arguments or stdin do not match the trace; Relic was not run",
-        error.RelicSchemaMismatch, error.MalformedRelicTrace, error.MalformedRelicInput, error.RelicCheckpointMismatch => "invalid Relic trace schema, payload, or checkpoint",
+        error.RelicSchemaMismatch, error.MalformedRelicTrace, error.MalformedRelicInput, error.MalformedRelicObservation, error.RelicCheckpointMismatch => "invalid Relic trace schema, payload, or checkpoint",
         error.Timeout => "Relic exceeded the subprocess time limit",
         error.StreamTooLong => "Relic exceeded the output limit",
         error.TooManyRelicArgs, error.RelicArgsTooLarge, error.InvalidRelicArg => "Relic arguments exceed limits or contain invalid UTF-8 or NUL",
@@ -86,7 +86,7 @@ pub fn report(command: []const u8, failure: anyerror, err: anytype) !u8 {
     try err.print("echo {s}: {s}\n", .{ command, message });
     return switch (failure) {
         error.RelicSourceMismatch, error.RelicInvocationMismatch => exit.mismatch,
-        error.RelicSchemaMismatch, error.MalformedRelicTrace, error.MalformedRelicInput, error.RelicCheckpointMismatch => exit.corrupt,
+        error.RelicSchemaMismatch, error.MalformedRelicTrace, error.MalformedRelicInput, error.MalformedRelicObservation, error.RelicCheckpointMismatch => exit.corrupt,
         error.RelicOptionsRequired, error.AbsoluteExecutableRequired, error.WindowsExeRequired, error.TooManyRelicArgs, error.RelicArgsTooLarge, error.InvalidRelicArg => exit.usage,
         else => exit.io_error,
     };
