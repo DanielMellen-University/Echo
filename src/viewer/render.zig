@@ -523,56 +523,46 @@ pub fn writeFrame(
     var header_buf: std.Io.Writer.Allocating = .init(gpa);
     defer header_buf.deinit();
     try writeHeader(&header_buf.writer, model, options);
-    const header_text = header_buf.written();
 
     var header_lines: std.ArrayList([]const u8) = .empty;
     defer header_lines.deinit(gpa);
-    var split = std.mem.splitScalar(u8, header_text, '\n');
+    var split = std.mem.splitScalar(u8, header_buf.written(), '\n');
     while (split.next()) |line| {
         if (line.len > 0) try header_lines.append(gpa, line);
     }
 
     const footer_rows: usize = 2;
     const header_budget = height - footer_rows - 1;
-    const shown_header = pickHeaderLines(header_lines.items, header_budget);
-    const body_rows = height - footer_rows - shown_header.len;
+    const header = pickHeaderLines(header_lines.items, header_budget);
+    const body_rows = height - footer_rows - header.count();
 
     state.page_rows = body_rows;
     state.clamp(model);
     state.ensureVisible();
-    const end = viewportEnd(model, state, body_rows);
 
-    var lines_written: usize = 0;
-    for (shown_header) |line| {
-        if (lines_written > 0) try writeNewline(writer, options);
-        try writeTruncated(writer, line, width);
-        lines_written += 1;
+    var body: std.ArrayList([]u8) = .empty;
+    defer {
+        for (body.items) |line| gpa.free(line);
+        body.deinit(gpa);
     }
+    try buildBodyLines(gpa, &body, model, state, width, body_rows, options);
 
+    var first = true;
+    for (header.head) |line| {
+        if (!first) try writeNewline(writer, options);
+        first = false;
+        try writeTruncated(writer, line, width);
+    }
+    for (header.tail) |line| {
+        if (!first) try writeNewline(writer, options);
+        first = false;
+        try writeTruncated(writer, line, width);
+    }
     var body_written: usize = 0;
-    if (model.isEmpty()) {
+    for (body.items) |line| {
         try writeNewline(writer, options);
-        try writeTruncated(writer, "no verified events", width);
-        body_written = 1;
-    } else {
-        var prev_tick: ?u64 = null;
-        var i = state.top;
-        while (i < end) : (i += 1) {
-            const te = model.events()[i];
-            if (prev_tick == null or prev_tick.? != te.event.tick) {
-                try writeNewline(writer, options);
-                try writeTickHeader(writer, model, te.event.tick, options.ansi);
-                body_written += 1;
-                prev_tick = te.event.tick;
-            }
-            try writeNewline(writer, options);
-            try writeEventLine(writer, te, .{
-                .cursor = i == state.cursor,
-                .width = width,
-                .ansi = options.ansi,
-            });
-            body_written += 1;
-        }
+        try writer.writeAll(line);
+        body_written += 1;
     }
     while (body_written < body_rows) : (body_written += 1) {
         try writeNewline(writer, options);
@@ -595,15 +585,64 @@ pub fn writeFrame(
     try writeTruncated(writer, footer_keys, width);
 }
 
+const HeaderPick = struct {
+    head: []const []const u8,
+    tail: []const []const u8,
+
+    fn count(self: HeaderPick) usize {
+        return self.head.len + self.tail.len;
+    }
+};
+
 /// Picks the header lines that fit the budget. When the header is too
-/// tall, the trace and status lines and the last lines (the comparison
-/// summary) survive, and the middle is dropped.
-fn pickHeaderLines(lines: []const []const u8, budget: usize) []const []const u8 {
-    if (lines.len <= budget) return lines;
-    // The caller renders a contiguous slice, so keep the tail, which
-    // holds the counts and the comparison summary, plus nothing else.
-    // The trace name is repeated in the footer position line instead.
-    return lines[lines.len - budget ..];
+/// tall, the trace and status lines and the last lines (the counts and
+/// the comparison summary) survive, and the middle is dropped.
+fn pickHeaderLines(lines: []const []const u8, budget: usize) HeaderPick {
+    if (lines.len <= budget) return .{ .head = lines, .tail = &.{} };
+    const head_len = @min(2, budget);
+    const tail_len = budget - head_len;
+    return .{
+        .head = lines[0..head_len],
+        .tail = lines[lines.len - tail_len ..],
+    };
+}
+
+/// Builds the body lines for the current mode. Lines are owned by the
+/// list; the caller frees each line and the list.
+fn buildBodyLines(
+    gpa: std.mem.Allocator,
+    body: *std.ArrayList([]u8),
+    model: Model,
+    state: *State,
+    width: usize,
+    body_rows: usize,
+    options: Options,
+) !void {
+    if (model.isEmpty()) {
+        try body.append(gpa, try gpa.dupe(u8, "no verified events"));
+        return;
+    }
+    const end = viewportEnd(model, state, body_rows);
+    var prev_tick: ?u64 = null;
+    var i = state.top;
+    while (i < end) : (i += 1) {
+        const te = model.events()[i];
+        if (prev_tick == null or prev_tick.? != te.event.tick) {
+            var line: std.Io.Writer.Allocating = .init(gpa);
+            errdefer line.deinit();
+            try writeTickHeader(&line.writer, model, te.event.tick, options.ansi);
+            try body.append(gpa, try line.toOwnedSlice());
+            prev_tick = te.event.tick;
+        }
+        var line: std.Io.Writer.Allocating = .init(gpa);
+        errdefer line.deinit();
+        try writeEventLine(&line.writer, te, .{
+            .cursor = i == state.cursor,
+            .width = width,
+            .ansi = options.ansi,
+        });
+        try body.append(gpa, try line.toOwnedSlice());
+    }
 }
 
 /// Returns the index one past the last event the viewport shows, moving
@@ -722,4 +761,30 @@ test "frame lines fit the width and crlf ends lines" {
         try std.testing.expect(line.len <= 30);
     }
     try std.testing.expectEqual(@as(usize, 12), count);
+}
+
+test "a short frame keeps the trace, status, and summary header lines" {
+    const gpa = std.testing.allocator;
+    var clean = try divergedTrace(gpa, &.{0xaa});
+    defer gpa.free(clean.data);
+    defer clean.trace.deinit(gpa);
+    var diverged = try divergedTrace(gpa, &.{0xcc});
+    defer gpa.free(diverged.data);
+    defer diverged.trace.deinit(gpa);
+    const model = try Model.initCompare(gpa, &clean.trace, &diverged.trace);
+
+    var state = State{};
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "clean.echo",
+        .compare_title = "diverged.echo",
+        .width = 80,
+        .height = 8,
+    });
+    const text = aw.written();
+    try std.testing.expectEqual(@as(usize, 7), std.mem.count(u8, text, "\n"));
+    try std.testing.expect(std.mem.indexOf(u8, text, "trace: clean.echo\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "status: complete\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "actual_checkpoint: cc\n") != null);
 }
