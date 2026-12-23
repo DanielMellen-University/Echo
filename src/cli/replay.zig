@@ -5,6 +5,7 @@ const std = @import("std");
 const Io = std.Io;
 const format = @import("../format.zig");
 const replay_mod = @import("../replay.zig");
+const orbit = @import("../orbit.zig");
 const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
@@ -108,15 +109,18 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         return exit.fromStatus(trace.status);
     }
 
-    var verdict = replay_mod.verify(gpa, &trace, .{ .reverse_tie_at = opts.reverse_tie_at }) catch |e| {
+    var verdict = (if (trace.header.?.schema_id == orbit.schema_id)
+        orbit.verify(gpa, &trace)
+    else
+        replay_mod.verify(gpa, &trace, .{ .reverse_tie_at = opts.reverse_tie_at })) catch |e| {
         switch (e) {
             error.SchemaMismatch => {
                 const h = trace.header.?;
-                try err.print("echo replay: unsupported schema {d}.{d} (expected 1.1)\n", .{ h.schema_id, h.schema_version });
+                try err.print("echo replay: unsupported schema {d}.{d} (expected 1.1 or 2.1)\n", .{ h.schema_id, h.schema_version });
                 return exit.corrupt;
             },
             error.BadInput => {
-                try err.writeAll("echo replay: malformed job queue input payload\n");
+                try err.writeAll("echo replay: malformed input payload\n");
                 return exit.corrupt;
             },
             error.TooLarge => {
@@ -269,4 +273,25 @@ test "run refuses a transcript path that names the input trace" {
     const after = try fs.readAll(gpa, io, path);
     defer gpa.free(after);
     try std.testing.expectEqualSlices(u8, encoded, after);
+}
+
+test "run verifies an orbit trace" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rec = try orbit.record(gpa, .{ .seed = 6, .ticks = 12, .bodies = 8 });
+    defer rec.deinit();
+    const encoded = try orbit.encode(gpa, rec, 6, 1);
+    defer gpa.free(encoded);
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/orbit.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    try fs.writeAll(io, path, encoded);
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+    const code = try run(gpa, io, &.{path}, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, code);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "result: match\n") != null);
 }
