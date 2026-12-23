@@ -141,10 +141,14 @@ pub const Trace = struct {
         self.* = undefined;
     }
 
-    pub fn stop(self: *Trace, status: Status, reason: Reason, offset: usize) error{Stop} {
+    pub fn setResult(self: *Trace, status: Status, reason: Reason, offset: usize) void {
         self.status = status;
         self.reason = reason;
         self.first_bad_offset = offset;
+    }
+
+    pub fn stop(self: *Trace, status: Status, reason: Reason, offset: usize) error{Stop} {
+        self.setResult(status, reason, offset);
         return error.Stop;
     }
 };

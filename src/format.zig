@@ -12,6 +12,7 @@ pub const terminal = @import("format/terminal.zig");
 pub const writer = @import("format/writer.zig");
 pub const reader = @import("format/reader.zig");
 pub const source = @import("format/source.zig");
+pub const stream = @import("format/stream.zig");
 pub const index = @import("format/index.zig");
 pub const deflate = @import("format/deflate.zig");
 pub const footer = @import("format/footer.zig");
