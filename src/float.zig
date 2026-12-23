@@ -210,3 +210,36 @@ test "classify covers every float kind" {
     try std.testing.expect(!isFinite64(std.math.inf(f64)));
     try std.testing.expect(!isFinite64(std.math.nan(f64)));
 }
+
+/// A key that sorts canonical values in numeric order, with the canonical
+/// NaN above +infinity and -0.0 equal to +0.0. Comparing keys compares the
+/// values, which is what a canonical state encoding needs when floats take
+/// part in an ordering.
+pub fn orderKey64(v: f64) u64 {
+    const bits = canonicalBits64(v);
+    return if (bits & sign64 != 0) ~bits else bits | sign64;
+}
+
+/// The f32 total-order key. See orderKey64.
+pub fn orderKey32(v: f32) u32 {
+    const bits = canonicalBits32(v);
+    return if (bits & sign32 != 0) ~bits else bits | sign32;
+}
+
+test "order keys sort values numerically with NaN last" {
+    const values = [_]f64{
+        -std.math.inf(f64),                     -1e300, -2.5,  -1.0,
+        @bitCast(@as(u64, 0x8000000000000001)), -0.0,   0.0,   @bitCast(@as(u64, 1)),
+        0.5,                                    1.0,    1e300, std.math.inf(f64),
+        std.math.nan(f64),
+    };
+    var i: usize = 1;
+    while (i < values.len) : (i += 1) {
+        try std.testing.expect(orderKey64(values[i - 1]) <= orderKey64(values[i]));
+    }
+    try std.testing.expectEqual(orderKey64(-0.0), orderKey64(0.0));
+    try std.testing.expect(orderKey64(-1.0) < orderKey64(1.0));
+    try std.testing.expect(orderKey32(-1.0) < orderKey32(-0.0));
+    try std.testing.expectEqual(orderKey32(-0.0), orderKey32(0.0));
+    try std.testing.expect(orderKey32(std.math.inf(f32)) < orderKey32(std.math.nan(f32)));
+}
