@@ -3,6 +3,7 @@
 const std = @import("std");
 const Io = std.Io;
 const replay = @import("../replay.zig");
+const orbit = @import("../orbit.zig");
 const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
@@ -25,12 +26,16 @@ pub const usage =
     \\  --reverse-tie-at <tick>     Reverse equal-priority tie breaking at this tick
     \\  --transcript <path>         Also write canonical transcript to this path
     \\  --format <1|2>              Trace format version to write (default: 1)
+    \\  --demo <jobqueue|orbit>     Demo to record (default: jobqueue)
     \\  -h, --help                  Print this help
     \\
 ;
 
+pub const Demo = enum { jobqueue, orbit };
+
 pub const Options = struct {
     out_path: []const u8,
+    demo: Demo = .jobqueue,
     seed: u64 = default_seed,
     ticks: u32 = default_ticks,
     jobs: u32 = default_jobs,
@@ -53,6 +58,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     var reverse_tie_at: ?u64 = null;
     var transcript_path: ?[]const u8 = null;
     var format_major: u16 = 1;
+    var demo: Demo = .jobqueue;
 
     var c = args_mod.Cursor.init(argv);
     while (c.next()) |arg| {
@@ -79,6 +85,15 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
             } else {
                 return .{ .err = "--format must be 1 or 2" };
             }
+        } else if (std.mem.eql(u8, arg, "--demo")) {
+            const v = c.nextValue() catch return .{ .err = "missing value for --demo" };
+            if (std.mem.eql(u8, v, "jobqueue")) {
+                demo = .jobqueue;
+            } else if (std.mem.eql(u8, v, "orbit")) {
+                demo = .orbit;
+            } else {
+                return .{ .err = "--demo must be jobqueue or orbit" };
+            }
         } else {
             return .{ .err = "unexpected argument" };
         }
@@ -86,9 +101,11 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
 
     const path = out_path orelse return .{ .err = "missing required option --out <path>" };
     if (ticks == 0) return .{ .err = "--ticks must be at least 1" };
+    if (demo == .orbit and jobs == 0) return .{ .err = "--jobs (bodies) must be at least 1 for the orbit demo" };
 
     return .{ .ok = .{
         .out_path = path,
+        .demo = demo,
         .seed = seed,
         .ticks = ticks,
         .jobs = jobs,
@@ -118,15 +135,26 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         }
     }
 
-    var rec = try replay.record(gpa, .{
-        .seed = opts.seed,
-        .ticks = opts.ticks,
-        .jobs = opts.jobs,
-        .reverse_tie_at = opts.reverse_tie_at,
-    });
+    var rec = switch (opts.demo) {
+        .jobqueue => try replay.record(gpa, .{
+            .seed = opts.seed,
+            .ticks = opts.ticks,
+            .jobs = opts.jobs,
+            .reverse_tie_at = opts.reverse_tie_at,
+        }),
+        .orbit => try orbit.record(gpa, .{
+            .seed = opts.seed,
+            .ticks = opts.ticks,
+            .bodies = opts.jobs,
+            .reverse_impulse_at = opts.reverse_tie_at,
+        }),
+    };
     defer rec.deinit();
 
-    const encoded = try replay.encodeVersion(gpa, rec, opts.seed, opts.format_major);
+    const encoded = switch (opts.demo) {
+        .jobqueue => try replay.encodeVersion(gpa, rec, opts.seed, opts.format_major),
+        .orbit => try orbit.encode(gpa, rec, opts.seed, opts.format_major),
+    };
     defer gpa.free(encoded);
 
     fs.writeAll(io, opts.out_path, encoded) catch |e| {
@@ -149,7 +177,12 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     try out.print("recorded {s}\n", .{opts.out_path});
     try out.print("seed: {d}\n", .{opts.seed});
     try out.print("ticks: {d}\n", .{opts.ticks});
-    try out.print("jobs: {d}\n", .{opts.jobs});
+    if (opts.demo == .orbit) {
+        try out.writeAll("demo: orbit\n");
+        try out.print("bodies: {d}\n", .{opts.jobs});
+    } else {
+        try out.print("jobs: {d}\n", .{opts.jobs});
+    }
     if (opts.reverse_tie_at) |t| try out.print("reverse_tie_at: {d}\n", .{t});
     try out.print("events: {d} (inputs: {d}, observations: {d}, checkpoints: {d})\n", .{
         rec.items().len,
@@ -266,4 +299,30 @@ test "run refuses a transcript path that names the output trace" {
     try std.testing.expectEqual(exit.usage, code);
     try std.testing.expect(std.mem.indexOf(u8, err_buf.written(), "names the same file as --out") != null);
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "same.echo", .{}));
+}
+
+test "parseOptions selects the demo" {
+    const o = parseOptions(&.{ "--out", "o.echo", "--demo", "orbit" });
+    try std.testing.expectEqual(Demo.orbit, o.ok.demo);
+    const d = parseOptions(&.{ "--out", "o.echo" });
+    try std.testing.expectEqual(Demo.jobqueue, d.ok.demo);
+    try std.testing.expect(parseOptions(&.{ "--out", "o.echo", "--demo", "bogus" }) == .err);
+    try std.testing.expect(parseOptions(&.{ "--out", "o.echo", "--demo" }) == .err);
+}
+
+test "run records the orbit demo" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/orbit.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+    const code = try run(gpa, io, &.{ "--out", path, "--demo", "orbit", "--format", "2" }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, code);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "demo: orbit\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "bodies: 8\n") != null);
 }

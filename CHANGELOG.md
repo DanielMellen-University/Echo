@@ -2,6 +2,13 @@
 
 All notable changes to Echo are listed here.
 
+## Unreleased
+
+### Added
+
+- Canonical f32 and f64 encoding for float simulations: little endian IEEE 754 bits, NaN normalized to the canonical quiet NaN, -0.0 normalized to +0.0, subnormals and infinities exact, and non-canonical bytes rejected on decode.
+- The orbit demo, a floating-point simulation of bodies on springs recorded as producer 2, schema 2. `echo record --demo orbit` records it and `echo replay` verifies it with identical checkpoints on Linux and Windows.
+
 ## 1.0.0
 
 First stable release. Echo records seeded job queue runs as binary traces, inspects and classifies trace files, replays traces on a virtual clock, and reports the first tick where two runs diverge.

@@ -8,9 +8,11 @@
 const std = @import("std");
 
 pub const splitmix64 = @import("splitmix64.zig");
+pub const float = @import("float.zig");
 pub const crc32c = @import("crc32c.zig");
 pub const format = @import("format.zig");
 pub const jobqueue = @import("jobqueue.zig");
+pub const orbit = @import("orbit.zig");
 pub const replay = @import("replay.zig");
 pub const cli = @import("cli.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
@@ -22,9 +24,11 @@ pub const format_minor = format.layout.format_minor;
 test {
     std.testing.refAllDecls(@This());
     _ = splitmix64;
+    _ = float;
     _ = crc32c;
     _ = format;
     _ = jobqueue;
+    _ = orbit;
     _ = replay;
     _ = cli;
 }
