@@ -11,7 +11,7 @@ The built-in demo is a seeded job queue. You record one run, replay it to confir
 
 ## What v1 includes
 
-- A Zig library and a CLI with `record`, `inspect`, `replay`, and `compare` commands.
+- A Zig library and a CLI with `record`, `inspect`, `replay`, `compare`, and `view` commands.
 - A binary trace format that does not depend on Zig: fixed-width little-endian fields, explicit lengths, a CRC-32C after every chunk, and a terminal record that marks a clean close.
 - A reader that classifies every trace as complete, incomplete, or corrupt without skipping ahead, plus chunk index rebuild over the verified prefix.
 - Replay on a virtual clock through the seeded job queue adapter, using SplitMix64 for randomness and integer time only.
@@ -62,6 +62,38 @@ You can also inspect the checked-in incomplete and corrupt fixtures to see the r
 ./zig-out/bin/echo inspect fixtures/truncated-payload.echo
 ./zig-out/bin/echo inspect fixtures/bad-checksum.echo
 ```
+
+## View a trace in the terminal
+
+`echo view` lists a trace by tick, with checkpoints shown in place:
+
+```sh
+./zig-out/bin/echo view clean.echo
+./zig-out/bin/echo view clean.echo --compare diverged.echo
+```
+
+In a terminal the viewer is interactive. A comparison opens on the first mismatching tick, and that tick stays marked in the list and in the summary. The keys are:
+
+| Keys | Action |
+| --- | --- |
+| `j`/`k`, Down/Up | Next or previous event |
+| Space/`b`, PgDn/PgUp | Page down or up |
+| Ctrl-D/Ctrl-U | Half page down or up |
+| `g`/`G`, Home/End | First or last event |
+| `n`/`N`, Right/Left | Next or previous tick |
+| `m` | Jump to the first mismatching tick |
+| Enter or `d` | Event detail, with the full payload hex |
+| `?` | Help |
+| Esc | Back to the list, or quit from the list |
+| `q`, Ctrl-C | Quit |
+
+Without a terminal on stdin and stdout, or with `--static`, the whole listing prints at once instead, so pipes and scripts never wait for keys:
+
+```sh
+./zig-out/bin/echo view clean.echo --compare diverged.echo --static
+```
+
+Format 1.0 and format 2.0 traces both open, including one of each in a comparison. An incomplete or corrupt trace lists its verified prefix and exits with code `3` or `4`. With `--compare`, both traces must be complete with matching schema, like `compare`, and a divergence exits with code `1` after you quit the viewer.
 
 ## Exit codes
 
@@ -121,7 +153,7 @@ On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.ex
 
 - A bytecode format or security sandbox.
 - Replaying arbitrary programs, OS calls, or thread schedules.
-- Live telemetry, network transport, hosted storage, and a viewer.
+- Live telemetry, network transport, and hosted storage.
 
 ## License
 

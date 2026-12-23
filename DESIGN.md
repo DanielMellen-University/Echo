@@ -224,12 +224,13 @@ The replay in `src/replay/` settles the cases the rules above leave open:
 
 ## CLI
 
-The CLI in `src/cli/` exposes four trace commands plus `version` and `help`:
+The CLI in `src/cli/` exposes five trace commands plus `version` and `help`:
 
 - `echo record --out <path> [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--reverse-tie-at <tick>] [--transcript <path>]` runs the seeded job queue (default seed 6, 12 ticks, 8 jobs) and writes a complete trace file.
 - `echo inspect <trace.echo> [--index]` classifies the trace as `complete`, `incomplete`, or `corrupt`, prints its header, chunk, and event counts, and with `--index` prints the rebuilt chunk index over verified chunks.
 - `echo replay <trace.echo> [--reverse-tie-at <tick>] [--transcript <path|->]` replays a complete schema 1.1 trace on the virtual clock, verifies it against the recorded trace, and reports either a match or the earliest mismatching tick with both checkpoint digests and tick records. Passing `--transcript -` writes the canonical transcript directly to stdout.
 - `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
+- `echo view <trace.echo> [--compare <other.echo>] [--static]` lists a trace by tick in the terminal, with checkpoints in place and navigation keys. With `--compare` it marks the first tick where the two traces diverge. Without a terminal on stdin and stdout, or with `--static`, it prints the whole listing at once.
 
 
 `record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 1.0.0 (trace format 1.0)`. `version` and `help` reject extra arguments with exit code 2. When a command runs out of memory, for example `record` with a very large `--jobs` or `--ticks`, or `replay` of a very large trace, it prints `echo: out of memory` and exits with code 5. `compare --transcript` reports the same instead of calling the transcript invalid.
@@ -243,6 +244,14 @@ Exit codes:
 | 3 | Incomplete trace |
 | 4 | Corrupt trace, schema mismatch, or invalid transcript |
 | 5 | I/O error or out of memory |
+
+### Terminal viewer
+
+The viewer core in `src/viewer/` is pure: a model over the trace, navigation state, key decoding, and rendering to a text buffer, all tested without a terminal. The command in `src/cli/view.zig` owns terminal input and output, and `src/cli/terminal.zig` owns raw mode: termios on Linux, console mode with virtual terminal input and processing on Windows, with the saved mode restored on every exit. Arrow, page, home, and end keys arrive as the same escape sequences on both.
+
+The listing header carries the reader status, format, and event counts. Events list under tick headers in (tick, ordinal) order, optional extension events included and marked. Payload hex truncates on a listing line; the detail frame shows the full payload. Keys: `j`/`k` and Down/Up move by event, Space/`b` and PgDn/PgUp page, Ctrl-D/Ctrl-U move half a page, `g`/`G` and Home/End jump to the ends, `n`/`N` and Right/Left step by tick, `m` jumps to the first mismatching tick, Enter or `d` shows event detail, `?` shows help, Esc goes back or quits from the list, and `q` or Ctrl-C quits. End of input also quits.
+
+Exit codes match the other commands. Viewing one trace exits 0, 3, or 4 by its reader status, listing the verified prefix of an incomplete or corrupt trace. With `--compare`, both traces must be complete with matching schema, as in `compare`, and the exit code is 1 when they diverge and 0 when they match, reported after the viewer closes. Format 1.0 and format 2.0 traces both open, including one of each in a comparison. A comparison opens on the first mismatching tick.
 
 ## Release check
 

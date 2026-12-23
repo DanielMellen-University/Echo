@@ -6,6 +6,7 @@ All notable changes to Echo are listed here.
 
 ### Added
 
+- Terminal viewer: `echo view <trace.echo>` lists a trace by tick with checkpoints in place and navigation keys (j/k and arrows, paging, g/G, tick steps, event detail, help, q to quit). `--compare <other.echo>` marks and opens on the first mismatching tick. Without a terminal, or with `--static`, the whole listing prints at once. Format 1.0 and 2.0 traces open, incomplete and corrupt traces list their verified prefix, and exit codes match the other commands.
 - Canonical f32 and f64 encoding for float simulations: little endian IEEE 754 bits, NaN normalized to the canonical quiet NaN, -0.0 normalized to +0.0, subnormals and infinities exact, and non-canonical bytes rejected on decode.
 - The orbit demo, a floating-point simulation of bodies on springs recorded as producer 2, schema 2. `echo record --demo orbit` records it and `echo replay` verifies it with identical checkpoints on Linux and Windows.
 

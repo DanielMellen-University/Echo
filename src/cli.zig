@@ -13,6 +13,8 @@ pub const record = @import("cli/record.zig");
 pub const inspect = @import("cli/inspect.zig");
 pub const replay = @import("cli/replay.zig");
 pub const compare = @import("cli/compare.zig");
+pub const view = @import("cli/view.zig");
+pub const terminal = @import("cli/terminal.zig");
 
 pub const usage =
     \\Echo, a trace recorder, inspector, and deterministic replay tool.
@@ -24,6 +26,7 @@ pub const usage =
     \\  inspect   Classify a trace file and print its summary or chunk index
     \\  replay    Replay a trace on the virtual clock and verify checkpoints
     \\  compare   Compare two traces or canonical transcripts for divergence
+    \\  view      List a trace by tick in the terminal, marking divergence
     \\  version   Print the Echo version and the trace format version
     \\  help      Print this help or help for a command
     \\
@@ -52,6 +55,9 @@ pub fn printCommandHelp(cmd: []const u8, out: anytype, err: anytype) !u8 {
     } else if (std.mem.eql(u8, cmd, "compare")) {
         try out.writeAll(compare.usage);
         return exit.ok;
+    } else if (std.mem.eql(u8, cmd, "view")) {
+        try out.writeAll(view.usage);
+        return exit.ok;
     }
     try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
     return exit.usage;
@@ -65,7 +71,33 @@ pub fn run(
     out: anytype,
     err: anytype,
 ) !u8 {
-    return dispatch(gpa, io, argv, version_str, out, err) catch |e| {
+    return runInner(gpa, io, argv, version_str, out, err, false);
+}
+
+/// Like run, but the view command may open its interactive viewer when
+/// stdin and stdout are terminals. Only main calls this, so tests that
+/// pass buffer writers never wait for keys.
+pub fn runTerminal(
+    gpa: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    version_str: []const u8,
+    out: anytype,
+    err: anytype,
+) !u8 {
+    return runInner(gpa, io, argv, version_str, out, err, true);
+}
+
+fn runInner(
+    gpa: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    version_str: []const u8,
+    out: anytype,
+    err: anytype,
+    allow_interactive: bool,
+) !u8 {
+    return dispatch(gpa, io, argv, version_str, out, err, allow_interactive) catch |e| {
         if (e == error.OutOfMemory) {
             // Report OOM without allocating. Exit 5 covers I/O and resource errors.
             err.writeAll("echo: out of memory\n") catch {};
@@ -82,6 +114,7 @@ fn dispatch(
     version_str: []const u8,
     out: anytype,
     err: anytype,
+    allow_interactive: bool,
 ) !u8 {
     const cmd: []const u8 = if (argv.len > 1) argv[1] else "help";
     const rest: []const []const u8 = if (argv.len > 2) argv[2..] else &.{};
@@ -119,6 +152,9 @@ fn dispatch(
     if (std.mem.eql(u8, cmd, "compare")) {
         return compare.run(gpa, io, rest, out, err);
     }
+    if (std.mem.eql(u8, cmd, "view")) {
+        return view.runWithTerminal(gpa, io, rest, out, err, allow_interactive);
+    }
 
     try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
     return exit.usage;
@@ -135,6 +171,11 @@ test "dispatcher handles version, help, subcommand help, and unknown command" {
     const c_ver = try run(gpa, io, &.{ "echo", "version" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, c_ver);
     try std.testing.expectEqualStrings("echo 1.0.0 (trace format 1.0)\n", out_buf.written());
+
+    out_buf.clearRetainingCapacity();
+    const c_help_view = try run(gpa, io, &.{ "echo", "help", "view" }, "1.0.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_help_view);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo view") != null);
 
     out_buf.clearRetainingCapacity();
     const c_help = try run(gpa, io, &.{ "echo", "help", "record" }, "1.0.0", &out_buf.writer, &err_buf.writer);
@@ -175,7 +216,7 @@ test "record reports out of memory with exit code 5 instead of crashing" {
     try std.testing.expectEqual(@as(usize, 0), out_buf.written().len);
 }
 
-test "inspect, replay, and compare report out of memory with exit code 5" {
+test "inspect, replay, compare, and view report out of memory with exit code 5" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -198,6 +239,8 @@ test "inspect, replay, and compare report out of memory with exit code 5" {
         &.{ "echo", "replay", path },
         &.{ "echo", "compare", path, path },
         &.{ "echo", "compare", "--transcript", tpath, tpath },
+        &.{ "echo", "view", path },
+        &.{ "echo", "view", path, "--compare", path },
     };
     for (cases) |argv| {
         // Fail the first allocation, then every later one in turn, so the
