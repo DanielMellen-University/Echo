@@ -36,6 +36,7 @@ fn expectBoundedRead(bytes: []const u8, status: ?format.Status) !void {
     if (status) |expected| try std.testing.expectEqual(expected, trace.status);
     try checkClassification(bytes.len, &trace);
     try checkChunkBoundaries(bytes, &trace);
+    try checkEventBoundaries(bytes, &trace);
 }
 
 fn checkClassification(file_len: usize, trace: *const format.Trace) !void {
@@ -70,6 +71,21 @@ fn checkChunkBoundaries(file: []const u8, trace: *const format.Trace) !void {
     if (trace.chunks.items.len > 0) {
         const verified_len = if (trace.status == .complete and trace.owned != null) file.len else offset;
         try std.testing.expectEqual(verified_len, trace.verified_end_offset);
+    }
+}
+
+fn checkEventBoundaries(file: []const u8, trace: *const format.Trace) !void {
+    const logical = trace.owned orelse file;
+    for (trace.events.items) |item| {
+        try std.testing.expect(item.chunk < trace.chunks.items.len);
+        const owner = trace.chunks.items[item.chunk];
+        try std.testing.expectEqual(format.ChunkType.events, owner.chunk_type);
+        const first = owner.offset + format.layout.chunk_header_len;
+        const last = first + owner.payload_len;
+        try std.testing.expect(item.offset >= first and item.offset <= last);
+        try std.testing.expect(item.event.encodedLen() <= last - item.offset);
+        const payload_start = item.offset + format.layout.event_header_len;
+        try std.testing.expectEqualSlices(u8, logical[payload_start..][0..item.event.payload.len], item.event.payload);
     }
 }
 
