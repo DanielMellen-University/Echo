@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src blob:; connect-src 'none'; img-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>Echo Trace Viewer</title>
+  <style>@@STYLE@@</style>
+</head>
+<body>
+  <header>
+    <p class="eyebrow">ECHO / TRACE VIEWER</p>
+    <h1>Inspect a trace locally</h1>
+    <p>Trace files stay in this browser. No server or account is needed.</p>
+  </header>
+  <main>
+    <p id="boot" role="status">Starting the offline trace reader…</p>
+  </main>
+  <script id="echo-wasm" type="application/octet-stream">@@WASM@@</script>
+  <script id="echo-worker" type="application/x-echo-worker">@@WORKER@@</script>
+  <script>@@APP@@</script>
+</body>
+</html>
