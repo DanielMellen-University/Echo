@@ -276,3 +276,46 @@ test "bounded replay reproduces legacy match and tick-six divergence" {
         try std.testing.expectEqualSlices(u8, expected.actualCheckpoint().?, &actual.actual_checkpoint.?);
     }
 }
+
+test "large synthetic replay fits a deterministic fixed allocator in both formats" {
+    const gpa = std.testing.allocator;
+    const ticks: u32 = 32 * 1024;
+    var writer = try format.Writer.init(gpa, .{
+        .header = .{ .producer_id = jobqueue.producer_id, .schema_id = jobqueue.schema_id, .seed = 41 },
+        .max_chunk_payload = 4096,
+    });
+    defer writer.deinit();
+    const Sink = struct {
+        out: *format.Writer,
+
+        pub fn add(self: *@This(), class: format.Class, tick: u64, payload: []const u8) !void {
+            try self.out.append(.{ .class = class, .tick = tick, .ordinal = 0, .payload = payload });
+        }
+    };
+    var sink = Sink{ .out = &writer };
+    var sim = jobqueue.Sim.init(41, 41, null);
+    defer sim.deinit(gpa);
+    for (0..ticks) |_| try sim.finishTick(&sink);
+    const raw = try writer.finish();
+    defer gpa.free(raw);
+    const packed_bytes = try format.container.encodeV2(gpa, raw);
+    defer gpa.free(packed_bytes);
+
+    const capacity = 96 * 1024;
+    try std.testing.expect(raw.len > capacity * 18);
+    const memory = try gpa.alloc(u8, capacity);
+    defer gpa.free(memory);
+    for ([_][]const u8{ raw, packed_bytes }) |bytes_| {
+        var fixed = std.heap.FixedBufferAllocator.init(memory);
+        const alloc = fixed.allocator();
+        const mem = format.source.Memory{ .data = bytes_ };
+        const prep = try prepare(alloc, mem.source());
+        try std.testing.expectEqual(format.Status.complete, prep.summary.status);
+        try std.testing.expect(prep.summary.tally.event_chunks > 400);
+        var result = try verify(alloc, mem.source(), prep, .{});
+        defer result.deinit(alloc);
+        try std.testing.expect(result.mismatch == null);
+        try std.testing.expectEqual(ticks, result.records);
+        try std.testing.expectEqual(sim.state.digest(), result.final_checkpoint.?);
+    }
+}
