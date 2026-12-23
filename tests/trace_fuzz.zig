@@ -37,6 +37,7 @@ fn expectBoundedRead(bytes: []const u8, status: ?format.Status) !void {
     try checkClassification(bytes.len, &trace);
     try checkChunkBoundaries(bytes, &trace);
     try checkEventBoundaries(bytes, &trace);
+    try checkTallyAndOrder(&trace);
 }
 
 fn checkClassification(file_len: usize, trace: *const format.Trace) !void {
@@ -87,6 +88,35 @@ fn checkEventBoundaries(file: []const u8, trace: *const format.Trace) !void {
         const payload_start = item.offset + format.layout.event_header_len;
         try std.testing.expectEqualSlices(u8, logical[payload_start..][0..item.event.payload.len], item.event.payload);
     }
+}
+
+fn checkTallyAndOrder(trace: *const format.Trace) !void {
+    var inputs: u64 = 0;
+    var observations: u64 = 0;
+    var checkpoints: u64 = 0;
+    var optional: u64 = 0;
+    var previous: ?format.Event = null;
+    for (trace.events.items) |item| {
+        const ev = item.event;
+        if (previous) |last| try std.testing.expect(ev.tick > last.tick or
+            (ev.tick == last.tick and ev.ordinal > last.ordinal));
+        previous = ev;
+        switch (ev.class) {
+            .input => inputs += 1,
+            .observation => observations += 1,
+            .checkpoint => checkpoints += 1,
+            else => {
+                try std.testing.expect(ev.isOptional());
+                optional += 1;
+            },
+        }
+    }
+    try std.testing.expectEqual(inputs, trace.tally.inputs);
+    try std.testing.expectEqual(observations, trace.tally.observations);
+    try std.testing.expectEqual(checkpoints, trace.tally.checkpoints);
+    try std.testing.expectEqual(optional, trace.tally.skipped_optional);
+    try std.testing.expectEqual(@as(u64, trace.events.items.len), trace.tally.events);
+    try std.testing.expectEqual(if (previous) |last| last.tick else 0, trace.tally.finalTick());
 }
 
 test "v1 corpus preserves the documented fixture classifications" {
