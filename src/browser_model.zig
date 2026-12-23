@@ -200,6 +200,9 @@ pub fn compare(gpa: std.mem.Allocator, left: Trace, left_bytes: []const u8, righ
     if (a.schema_id != b.schema_id or a.schema_version != b.schema_version) return .{ .status = .schema_mismatch };
     const lmem = format.source.Memory{ .data = left_bytes };
     const rmem = format.source.Memory{ .data = right_bytes };
+    if (a.schema_id == @import("relic/schema.zig").schema_id) {
+        if (!try validRelic(gpa, lmem.source(), left) or !try validRelic(gpa, rmem.source(), right)) return .{ .status = .invalid_relic };
+    }
     var lbody: format.stream.BodyReader = undefined;
     var rbody: format.stream.BodyReader = undefined;
     var lscanner = left.plan.scanner(gpa, lbody.init(lmem.source(), left.plan));
@@ -259,4 +262,26 @@ test "comparison chooses earliest difference beyond previews and ignores optiona
     try std.testing.expectEqual(@as(usize, 2), m.right_index);
     try std.testing.expectEqual(CompareStatus.match, (try compare(gpa, l, lhs, l, lhs)).status);
     try std.testing.expectEqual(CompareStatus.incomplete_or_corrupt, (try compare(gpa, l, lhs, try open(gpa, rhs[0 .. rhs.len - 1]), rhs[0 .. rhs.len - 1])).status);
+}
+
+fn validRelic(gpa: std.mem.Allocator, input: format.source.Source, trace: Trace) !bool {
+    const collect = @import("replay/stream.zig").RelicRecords.collect;
+    var records = collect(gpa, input, .{ .plan = trace.plan, .summary = trace.summary.trace, .malformed_input = false }) catch |e| switch (e) {
+        error.OutOfMemory, error.ReadFailed => |f| return f,
+        else => return false,
+    };
+    defer records.deinit();
+    return true;
+}
+
+test "comparison rejects a structurally sound but invalid Relic schema payload" {
+    const gpa = std.testing.allocator;
+    var w = try format.Writer.init(gpa, .{ .header = @import("relic/schema.zig").header });
+    defer w.deinit();
+    try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "not a valid invocation" });
+    const bytes = try w.finish();
+    defer gpa.free(bytes);
+    const opened = try open(gpa, bytes);
+    try std.testing.expectEqual(format.Status.complete, opened.summary.trace.status);
+    try std.testing.expectEqual(CompareStatus.invalid_relic, (try compare(gpa, opened, bytes, opened, bytes)).status);
 }
