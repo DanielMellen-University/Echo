@@ -292,6 +292,7 @@ test "unrelated short data terminates with bounded diagnostics" {
 
 const Mutation = enum {
     sparse,
+    delete_span,
 };
 
 const mutation_rounds = 32;
@@ -307,6 +308,7 @@ fn mutate(dst: []u8, bytes: []const u8, kind: Mutation, rng: *echo.SplitMix64) [
     @memcpy(dst[0..bytes.len], bytes);
     return switch (kind) {
         .sparse => sparse(dst[0..bytes.len], rng),
+        .delete_span => removeSpan(dst, bytes, rng),
     };
 }
 
@@ -348,4 +350,16 @@ fn runMutationMatrix(kind: Mutation) !void {
 
 test "seeded sparse edits exercise v1 and v2 fixture variants" {
     try runMutationMatrix(.sparse);
+}
+
+fn removeSpan(dst: []u8, bytes: []const u8, rng: *echo.SplitMix64) []const u8 {
+    if (bytes.len == 0) return dst[0..0];
+    const start = choose(rng, bytes.len);
+    const count = 1 + choose(rng, @min(16, bytes.len - start));
+    @memcpy(dst[start .. bytes.len - count], bytes[start + count ..]);
+    return dst[0 .. bytes.len - count];
+}
+
+test "seeded span deletion exercises shifted framing in either format" {
+    try runMutationMatrix(.delete_span);
 }
