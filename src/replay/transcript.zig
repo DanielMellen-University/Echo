@@ -122,3 +122,37 @@ test "parse accepts CRLF and rejects malformed lines" {
     for (bad) |text| try std.testing.expectError(error.BadTranscript, parse(gpa, text));
     try std.testing.expectError(error.BackwardsTick, parse(gpa, "2 0 input 00\n1 0 input 00\n"));
 }
+
+/// Writes a canonical record without materializing its hex representation.
+pub fn writeLine(writer: anytype, r: Record, indent: []const u8) !void {
+    const name = className(r.class) orelse return;
+    try writer.print("{s}{d} {d} {s} ", .{ indent, r.tick, r.ordinal, name });
+    const digits = "0123456789abcdef";
+    var hex: [512]u8 = undefined;
+    var payload = r.payload;
+    while (payload.len > 0) {
+        const n: usize = @min(payload.len, hex.len / 2);
+        for (payload[0..n], 0..) |b, i| {
+            hex[2 * i] = digits[b >> 4];
+            hex[2 * i + 1] = digits[b & 0xf];
+        }
+        try writer.writeAll(hex[0 .. n * 2]);
+        payload = payload[n..];
+    }
+    try writer.writeAll("\n");
+}
+
+test "streamed transcript lines match the memory renderer across buffers" {
+    const gpa = std.testing.allocator;
+    const many: [2049]u8 = @splat(0xad);
+    const records = [_]Record{
+        .{ .tick = 8, .ordinal = 1, .class = .observation, .payload = &many },
+        .{ .tick = 10, .ordinal = 0, .class = .checkpoint, .payload = "" },
+    };
+    const legacy = try render(gpa, &records);
+    defer gpa.free(legacy);
+    var writer: std.Io.Writer.Allocating = .init(gpa);
+    defer writer.deinit();
+    for (records) |r| try writeLine(&writer.writer, r, "");
+    try std.testing.expectEqualStrings(legacy, writer.written());
+}
