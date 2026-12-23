@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -118,4 +119,24 @@ test("pages verified events in order and compares full payloads across formats",
 
   b.load(1, trace("comparison-orbit.echo", "--format", "2", "--demo", "orbit"));
   assert.equal(b.compare().status, "schema_mismatch");
+});
+
+test("rejects over-budget bytes and decoded size; clearing drops a previous trace", () => {
+  const b = harness();
+  const safe = trace("bound.echo", "--format", "2");
+  assert.equal(b.load(0, safe).status, "complete");
+  b.core.clear(0);
+  assert.equal(b.page(0).error_code, "no_file");
+  assert.equal(b.core.reserve(0, b.core.maxFileBytes() + 1), 0);
+  assert.equal(b.result().error_code, "file_too_large");
+
+  // Synthetic fixture footer with the announced decoded length above
+  // the browser bound. The standard digest marks its framing as intact.
+  const oversized = Buffer.from(safe);
+  const footer = oversized.length - 56;
+  const digest = footer + 20;
+  oversized.writeBigUInt64LE(16n * 1024n * 1024n + 1n, footer + 12);
+  createHash("sha256").update(oversized.subarray(0, digest)).update(oversized.subarray(digest + 32)).digest().copy(oversized, digest);
+  assert.equal(b.load(0, oversized).error_code, "decoded_too_large");
+  assert.equal(b.page(0).error_code, "no_file");
 });
