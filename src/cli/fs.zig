@@ -10,6 +10,13 @@ pub fn readAll(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
     return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_file_bytes));
 }
 
+/// Opens a trace as a stable, seekable source rather than a heap slice.
+pub fn openTrace(io: Io, path: []const u8) !@import("../format/source.zig").File {
+    const handle = try Io.Dir.cwd().openFile(io, path, .{});
+    errdefer handle.close(io);
+    return @import("../format/source.zig").File.init(handle, io);
+}
+
 pub fn writeAll(io: Io, path: []const u8, data: []const u8) !void {
     return Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
 }

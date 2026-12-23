@@ -141,10 +141,14 @@ pub const Trace = struct {
         self.* = undefined;
     }
 
-    fn stop(self: *Trace, status: Status, reason: Reason, offset: usize) error{Stop} {
+    pub fn setResult(self: *Trace, status: Status, reason: Reason, offset: usize) void {
         self.status = status;
         self.reason = reason;
         self.first_bad_offset = offset;
+    }
+
+    pub fn stop(self: *Trace, status: Status, reason: Reason, offset: usize) error{Stop} {
+        self.setResult(status, reason, offset);
         return error.Stop;
     }
 };
@@ -189,12 +193,7 @@ pub fn read(gpa: Allocator, data: []const u8) Allocator.Error!Trace {
 }
 
 fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!void {
-    const decoded = FileHeader.decode(data) catch |e| return switch (e) {
-        error.ShortFileHeader => t.stop(.corrupt, .short_file_header, 0),
-        error.BadMagic => t.stop(.corrupt, .bad_magic, 0),
-        error.UnsupportedMajor => t.stop(.corrupt, .unsupported_major, 4),
-        error.BadHeaderLength => t.stop(.corrupt, .short_file_header, 8),
-    };
+    const decoded = try decodeHeader(t, data, data.len);
     t.header = decoded.header;
     t.header_len = decoded.len;
 
@@ -204,19 +203,12 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         if (off == data.len) return t.stop(.incomplete, .missing_terminal, off);
         if (data.len - off < layout.chunk_header_len) return t.stop(.incomplete, .unverified_tail, off);
         const header_bytes = data[off..][0..layout.chunk_header_len];
-        const h = chunk.ChunkHeader.decode(header_bytes) catch return t.stop(.incomplete, .unverified_tail, off);
-        if (h.payload_len > layout.max_chunk_payload) return t.stop(.corrupt, .chunk_too_large, off);
+        const h = try checkChunkHeader(t, off, header_bytes);
         if (data.len - off < layout.chunk_overhead + @as(usize, h.payload_len)) return t.stop(.incomplete, .unverified_tail, off);
         const payload_start = off + layout.chunk_header_len;
         const payload_end = payload_start + h.payload_len;
         const payload = data[payload_start..payload_end];
-        // A missing end marker means the length or the tail cannot be trusted,
-        // so it is checked before the CRC. Only a chunk with its end marker in
-        // place can be called corrupt by its checksum.
-        if (!std.mem.eql(u8, data[payload_end + 4 ..][0..4], layout.end_marker)) return t.stop(.incomplete, .unverified_tail, off);
-        const crc = bytes.readU32(data, payload_end);
-        if (crc != chunk.checksum(header_bytes, payload)) return t.stop(.corrupt, .bad_checksum, off);
-        if (h.sequence != t.chunks.items.len) return t.stop(.corrupt, .sequence_mismatch, off);
+        const crc = try checkChunkTrailer(t, off, h, header_bytes, payload, data[payload_end..][0..layout.chunk_trailer_len], t.chunks.items.len);
 
         var term: ?Terminal = null;
         switch (h.chunk_type) {
@@ -246,9 +238,36 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
     }
 }
 
-/// Decodes the events of one event chunk into t.events. On failure the
-/// chunk's events are dropped again, so only verified chunks contribute.
-fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{ OutOfMemory, Stop }!void {
+/// Preserve the in-memory reader's header error order for ranged input.
+pub fn decodeHeader(t: *Trace, prefix: []const u8, len: usize) error{Stop}!FileHeader.Decoded {
+    return FileHeader.decodePrefix(prefix, len) catch |e| return switch (e) {
+        error.ShortFileHeader => t.stop(.corrupt, .short_file_header, 0),
+        error.BadMagic => t.stop(.corrupt, .bad_magic, 0),
+        error.UnsupportedMajor => t.stop(.corrupt, .unsupported_major, 4),
+        error.BadHeaderLength => t.stop(.corrupt, .short_file_header, 8),
+    };
+}
+
+/// Checks chunk magic and length before any payload allocation.
+pub fn checkChunkHeader(t: *Trace, offset: usize, raw: *const [layout.chunk_header_len]u8) error{Stop}!chunk.ChunkHeader {
+    const h = chunk.ChunkHeader.decode(raw) catch return t.stop(.incomplete, .unverified_tail, offset);
+    if (h.payload_len > layout.max_chunk_payload) return t.stop(.corrupt, .chunk_too_large, offset);
+    return h;
+}
+
+/// Checks the end marker before CRC and sequence. An untrustworthy tail
+/// is incomplete even when its checksum bytes also disagree.
+pub fn checkChunkTrailer(t: *Trace, offset: usize, h: chunk.ChunkHeader, header_raw: *const [layout.chunk_header_len]u8, payload: []const u8, trailer: []const u8, sequence: usize) error{Stop}!u32 {
+    if (!std.mem.eql(u8, trailer[4..8], layout.end_marker)) return t.stop(.incomplete, .unverified_tail, offset);
+    const crc = bytes.readU32(trailer, 0);
+    if (crc != chunk.checksum(header_raw, payload)) return t.stop(.corrupt, .bad_checksum, offset);
+    if (h.sequence != sequence) return t.stop(.corrupt, .sequence_mismatch, offset);
+    return crc;
+}
+
+/// Validates events and updates the tally. A memory reader can collect
+/// event metadata; a bounded reader passes null and never retains an event.
+pub fn readEvents(gpa: ?Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{ OutOfMemory, Stop }!void {
     const mark = t.events.items.len;
     const saved = t.tally;
     errdefer {
@@ -280,7 +299,7 @@ fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usi
                 t.tally.skipped_optional += 1;
             },
         }
-        try t.events.append(gpa, .{ .event = ev, .chunk = h.sequence, .offset = event_offset });
+        if (gpa) |allocator| try t.events.append(allocator, .{ .event = ev, .chunk = h.sequence, .offset = event_offset });
         seen += 1;
     }
     if (seen != h.event_count) return t.stop(.corrupt, .event_count_mismatch, chunk_offset);
@@ -289,7 +308,7 @@ fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usi
 
 /// The terminal record must match what was read: event chunks, all events,
 /// each known class, and the tick of the last event.
-fn checkTerminal(t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{Stop}!Terminal {
+pub fn checkTerminal(t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{Stop}!Terminal {
     const term = Terminal.decode(payload) catch return t.stop(.corrupt, .bad_terminal, chunk_offset);
     const y = t.tally;
     const ok = h.event_count == 0 and
@@ -664,4 +683,21 @@ test "every single bit flip is caught or lands in an ignored field" {
             try std.testing.expect(i >= 6 and i != 8 and i != 9);
         }
     }
+}
+
+test "tally-only validation retains no event metadata and rolls back corruption" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var t = Trace{};
+    const at = layout.file_header_len;
+    const h = try chunk.ChunkHeader.decode(data[at..][0..layout.chunk_header_len]);
+    const payload = data[at + layout.chunk_header_len ..][0..h.payload_len];
+    try readEvents(null, &t, h, at, payload);
+    try std.testing.expectEqual(@as(u64, 2), t.tally.events);
+    try std.testing.expectEqual(@as(usize, 0), t.events.items.len);
+    const before = t.tally;
+    try std.testing.expectError(error.Stop, readEvents(null, &t, h, at, payload));
+    try std.testing.expectEqual(Reason.duplicate_ordinal, t.reason);
+    try std.testing.expectEqualDeep(before, t.tally);
 }

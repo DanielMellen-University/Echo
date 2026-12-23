@@ -228,7 +228,7 @@ The CLI in `src/cli/` exposes five trace commands plus `version` and `help`:
 
 - `echo record --out <path> [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--reverse-tie-at <tick>] [--transcript <path>]` runs the seeded job queue (default seed 6, 12 ticks, 8 jobs) and writes a complete trace file.
 - `echo inspect <trace.echo> [--index]` classifies the trace as `complete`, `incomplete`, or `corrupt`, prints its header, chunk, and event counts, and with `--index` prints the rebuilt chunk index over verified chunks.
-- `echo replay <trace.echo> [--reverse-tie-at <tick>] [--transcript <path|->]` replays a complete schema 1.1 trace on the virtual clock, verifies it against the recorded trace, and reports either a match or the earliest mismatching tick with both checkpoint digests and tick records. Passing `--transcript -` writes the canonical transcript directly to stdout.
+- `echo replay <trace.echo> [--stream] [--reverse-tie-at <tick>] [--transcript <path|->]` replays a complete schema 1.1 trace on the virtual clock, verifies it against the recorded trace, and reports either a match or the earliest mismatching tick with both checkpoint digests and tick records. Passing `--transcript -` writes the canonical transcript directly to stdout.
 - `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
 - `echo view <trace.echo> [--compare <other.echo>] [--static]` lists a trace by tick in the terminal, with checkpoints in place and navigation keys. With `--compare` it marks the first tick where the two traces diverge. Without a terminal on stdin and stdout, or with `--static`, it prints the whole listing at once.
 
@@ -274,6 +274,45 @@ Echo 1.0.0 writes and reads trace format 1.0, the layout described in this docum
 - Traces written by earlier Echo builds use the same format 1.0 bytes. The shared fixtures in `fixtures/` are the reference for those bytes, and `fixtures/v1.sha256` pins their SHA-256 digests. `zig build test` fails if any pinned fixture changes.
 - Format 2.0 adds compression and a whole file digest without changing the format 1.0 layout. Readers that support format 2.0 keep reading format 1.0 traces, so a trace recorded by 1.0.0 stays readable. Echo 1.0.0 does not read format 2.0 traces and reports them as corrupt (`unsupported_major`).
 - A change that format 1.0 readers cannot read would raise the major version, and a 1.0 reader rejects any other major version as corrupt (`unsupported_major`).
+
+## Bounded reader and job-queue replay
+
+The memory and streaming readers share header, chunk, event, terminal,
+and container classification logic. The scanner verifies framing and
+CRC before tallying or exposing a chunk. A cursor borrows event payloads
+only until the next read can replace that chunk. No event or chunk table
+is retained by `inspect`; `--index` makes a second scan so rows can be
+written without accumulating an index.
+
+The seekable format-2 path searches for a matching footer with a fixed
+window over file bytes. It validates the exact compressed and decoded
+lengths with the standard raw-DEFLATE decoder before scanning chunks.
+The chunk scan reopens the same bounded compressed range and retains
+only the decoder window rather than an inflated image. File- and
+logical-offset reporting follows the same rules as the memory path.
+
+The streaming job-queue and Orbit verifiers preflight the trace, then
+use independent cursors to feed inputs and compare each expected record
+to the existing simulation's generated output. The job queue derives
+the setup RNG state without a job table and feeds arrivals individually.
+Orbit retains only its live bodies and a capped, reusable impulse list
+for the current tick. Both retain only counts and checkpoint payloads at
+the first mismatching tick while continuing to validate the simulation.
+The CLI makes additional bounded passes to print exact mismatch records
+and canonical transcripts. Named transcript files are staged beside the
+destination and replaced after successful generation.
+
+The Relic path skips optional records and retains only three required
+payloads under the existing invocation and captured-output caps. It
+validates those records before reusing the ordinary explicit local
+program, pinned executable, argument and stdin checks. A trace does not
+name anything to execute. It does not rerun the program to print output.
+
+The waiting job queue, Orbit bodies, and same-tick Orbit impulses are
+each capped at 262,144. The file contents must be stable across passes.
+The default replay path, viewer and comparison remain available
+unchanged; streaming replay is selected by `--stream`.
+
 
 ## Format 2.0
 

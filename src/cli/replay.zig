@@ -9,12 +9,10 @@ const orbit = @import("../orbit.zig");
 const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
-const output = @import("output.zig");
+const stream_replay = @import("stream_replay.zig");
+const replay_output = @import("replay_output.zig");
 const relic = @import("relic.zig");
-const relic_host = @import("../relic/host.zig");
-const relic_record = @import("../relic/record.zig");
 const relic_schema = @import("../relic/schema.zig");
-const relic_verify = @import("../relic/verify.zig");
 
 pub const usage =
     \\Usage: echo replay <trace.echo> [options]
@@ -23,6 +21,7 @@ pub const usage =
     \\event, observation, and checkpoint digest against the recording.
     \\
     \\Options:
+    \\  --stream                    Read and replay in bounded memory
     \\  --reverse-tie-at <tick>     Reverse equal-priority tie breaking at this tick
     \\  --transcript <path|->       Write canonical transcript to path (or '-' for stdout)
     \\  --relic <absolute path>     Pinned trusted executable for Relic traces
@@ -35,6 +34,7 @@ pub const usage =
 
 pub const Options = struct {
     path: []const u8,
+    stream: bool = false,
     reverse_tie_at: ?u64 = null,
     transcript_path: ?[]const u8 = null,
     relic_opts: relic.Options = .{},
@@ -48,6 +48,7 @@ pub const ParseOutcome = union(enum) {
 
 pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     var path: ?[]const u8 = null;
+    var stream = false;
     var reverse_tie_at: ?u64 = null;
     var transcript_path: ?[]const u8 = null;
     var relic_opts: relic.Options = .{};
@@ -56,6 +57,8 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     while (c.next()) |arg| {
         if (args_mod.isHelpFlag(arg)) {
             return .help;
+        } else if (std.mem.eql(u8, arg, "--stream")) {
+            stream = true;
         } else if (std.mem.eql(u8, arg, "--reverse-tie-at")) {
             reverse_tie_at = c.nextU64() catch return .{ .err = "invalid integer for --reverse-tie-at" };
         } else if (std.mem.eql(u8, arg, "--transcript")) {
@@ -74,6 +77,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     const p = path orelse return .{ .err = "missing required trace path" };
     return .{ .ok = .{
         .path = p,
+        .stream = stream,
         .reverse_tie_at = reverse_tie_at,
         .transcript_path = transcript_path,
         .relic_opts = relic_opts,
@@ -99,6 +103,8 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
             return exit.usage;
         }
     }
+
+    if (opts.stream) return stream_replay.run(gpa, io, opts.path, opts.reverse_tie_at, opts.transcript_path, opts.relic_opts, out, err);
 
     const data = fs.readAll(gpa, io, opts.path) catch |e| {
         if (e == error.OutOfMemory) return e;
@@ -141,7 +147,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         }
     }
     var verdict = if (is_relic)
-        runRelic(gpa, io, &trace, opts.relic_opts) catch |e| return relic.report("replay", e, err)
+        relic.replayTrace(gpa, io, &trace, opts.relic_opts) catch |e| return relic.report("replay", e, err)
     else
         (if (trace.header.?.schema_id == orbit.schema_id)
             orbit.verify(gpa, &trace)
@@ -167,59 +173,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         };
     defer verdict.deinit();
 
-    const transcript_to_stdout = if (opts.transcript_path) |tp| std.mem.eql(u8, tp, "-") else false;
-    if (opts.transcript_path) |tp| {
-        const text = try replay_mod.transcript.render(gpa, verdict.replayed.items());
-        defer gpa.free(text);
-        if (transcript_to_stdout) {
-            try out.writeAll(text);
-        } else {
-            fs.writeAll(io, tp, text) catch |e| {
-                try err.print("echo replay: cannot write transcript '{s}': {s}\n", .{ tp, @errorName(e) });
-                return exit.io_error;
-            };
-        }
-    }
-
-    if (verdict.mismatch()) |m| {
-        if (transcript_to_stdout) {
-            try output.writeMismatch(err, m);
-        } else {
-            try output.writeMismatch(out, m);
-        }
-        return exit.mismatch;
-    }
-
-    if (!transcript_to_stdout) {
-        const h = trace.header.?;
-        try out.writeAll("result: match\n");
-        if (is_relic) {
-            try out.writeAll("producer: relic\n");
-        } else {
-            try out.print("seed: {d}\n", .{h.seed});
-        }
-        try out.print("ticks: {d}\n", .{trace.tally.finalTick() + 1});
-        try out.print("records: {d}\n", .{verdict.replayed.items().len});
-        try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(verdict.replayed.items()));
-        if (opts.transcript_path) |tp| {
-            try out.print("transcript: {s}\n", .{tp});
-        }
-    }
-    return exit.ok;
-}
-
-fn runRelic(gpa: std.mem.Allocator, io: Io, trace: *const format.Trace, opts: relic.Options) !replay_mod.Verdict {
-    _ = try relic_verify.validate(trace);
-    const executable = opts.executable orelse return error.RelicOptionsRequired;
-    const local = try relic.Local.read(gpa, io, opts);
-    defer local.deinit(gpa);
-    const digest = try relic_verify.requireInvocation(gpa, trace, local.source, local.invocation);
-    var recorded = try replay_mod.run.fromTrace(gpa, trace);
-    errdefer recorded.deinit();
-    const captured = try relic_host.execute(gpa, io, executable, local.source, local.invocation);
-    defer captured.deinit(gpa);
-    const replayed = try relic_record.makeInvocation(gpa, digest, local.invocation, captured.output());
-    return .{ .recorded = recorded, .replayed = replayed };
+    return replay_output.writeVerdict(gpa, io, &trace, &verdict, is_relic, opts.transcript_path, out, err);
 }
 
 test "replay keeps options for an explicitly selected Relic invocation" {
@@ -354,4 +308,128 @@ test "run verifies an orbit trace" {
     const code = try run(gpa, io, &.{path}, &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, code);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "result: match\n") != null);
+}
+
+test "stream CLI preserves matched output and reports the first divergence" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var legacy: std.Io.Writer.Allocating = .init(gpa);
+    defer legacy.deinit();
+    var streamed: std.Io.Writer.Allocating = .init(gpa);
+    defer streamed.deinit();
+    var err: std.Io.Writer.Allocating = .init(gpa);
+    defer err.deinit();
+    const path = "fixtures/seeded-jobqueue.echo";
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{path}, &legacy.writer, &err.writer));
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--stream" }, &streamed.writer, &err.writer));
+    try std.testing.expectEqualStrings(legacy.written(), streamed.written());
+    streamed.clearRetainingCapacity();
+    try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{ path, "--reverse-tie-at", "6", "--stream" }, &streamed.writer, &err.writer));
+    try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "first_mismatch_tick: 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "expected_checkpoint: ") != null);
+    legacy.clearRetainingCapacity();
+    try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{ path, "--reverse-tie-at", "6" }, &legacy.writer, &err.writer));
+    try std.testing.expectEqualStrings(legacy.written(), streamed.written());
+
+    legacy.clearRetainingCapacity();
+    streamed.clearRetainingCapacity();
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--transcript", "-" }, &legacy.writer, &err.writer));
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--stream", "--transcript", "-" }, &streamed.writer, &err.writer));
+    try std.testing.expectEqualStrings(legacy.written(), streamed.written());
+}
+
+test "stream transcript file preserves canonical bytes and input alias checks" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = "fixtures/seeded-jobqueue.echo";
+    const transcript = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/stream.txt", .{tmp.sub_path});
+    defer gpa.free(transcript);
+    var stdout: std.Io.Writer.Allocating = .init(gpa);
+    defer stdout.deinit();
+    var stderr: std.Io.Writer.Allocating = .init(gpa);
+    defer stderr.deinit();
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--stream", "--transcript", transcript }, &stdout.writer, &stderr.writer));
+    const text = try fs.readAll(gpa, io, transcript);
+    defer gpa.free(text);
+    const canonical = try fs.readAll(gpa, io, "fixtures/replay/clean.transcript");
+    defer gpa.free(canonical);
+    try std.testing.expectEqualStrings(canonical, text);
+    try std.testing.expectEqual(exit.usage, try run(gpa, io, &.{ path, "--stream", "--transcript", path }, &stdout.writer, &stderr.writer));
+}
+
+test "stream Orbit CLI preserves first mismatch output in both containers" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/stream-orbit.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    var orbit_run = try orbit.record(gpa, .{ .seed = 41, .ticks = 16, .bodies = 5 });
+    defer orbit_run.deinit();
+    const changed = for (orbit_run.records.items) |*r| {
+        if (r.tick == 6 and r.class == .observation) {
+            r.payload = "synthetically replaced";
+            break true;
+        }
+    } else false;
+    try std.testing.expect(changed);
+    var original: std.Io.Writer.Allocating = .init(gpa);
+    defer original.deinit();
+    var streamed: std.Io.Writer.Allocating = .init(gpa);
+    defer streamed.deinit();
+    var errout: std.Io.Writer.Allocating = .init(gpa);
+    defer errout.deinit();
+    for ([_]u16{ 1, 2 }) |major| {
+        const bytes = try orbit.encode(gpa, orbit_run, 41, major);
+        defer gpa.free(bytes);
+        try fs.writeAll(io, path, bytes);
+        original.clearRetainingCapacity();
+        streamed.clearRetainingCapacity();
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{path}, &original.writer, &errout.writer));
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{ path, "--stream" }, &streamed.writer, &errout.writer));
+        try std.testing.expectEqualStrings(original.written(), streamed.written());
+        try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "first_mismatch_tick: 6\n") != null);
+    }
+}
+
+test "Relic streaming rejects invocation mismatch before any external execution" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const input = @import("../relic/input.zig");
+    const recorder = @import("../relic/record.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const trace_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/stream-relic.echo", .{tmp.sub_path});
+    defer gpa.free(trace_path);
+    const source_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/local.relic", .{tmp.sub_path});
+    defer gpa.free(source_path);
+    const original = "only synthetic source bytes";
+    const inv = input.Invocation{ .args = &.{"one"} };
+    var rec = try recorder.makeInvocation(gpa, try input.fingerprint(original), inv, .{
+        .exit_code = 7,
+        .stdout = "synthetic",
+        .stderr = "",
+    });
+    defer rec.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var errout: std.Io.Writer.Allocating = .init(gpa);
+    defer errout.deinit();
+    for ([_]u16{ 1, 2 }) |major| {
+        const raw = try recorder.encode(gpa, rec, major);
+        defer gpa.free(raw);
+        try fs.writeAll(io, trace_path, raw);
+        try fs.writeAll(io, source_path, "different synthetic source");
+        errout.clearRetainingCapacity();
+        const bad_source = [_][]const u8{ trace_path, "--stream", "--relic", "would-not-run", "--program", source_path, "--", "one" };
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &bad_source, &out.writer, &errout.writer));
+        try std.testing.expect(std.mem.indexOf(u8, errout.written(), "source does not match") != null);
+        try fs.writeAll(io, source_path, original);
+        errout.clearRetainingCapacity();
+        const bad_args = [_][]const u8{ trace_path, "--stream", "--relic", "would-not-run", "--program", source_path, "--", "changed" };
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &bad_args, &out.writer, &errout.writer));
+        try std.testing.expect(std.mem.indexOf(u8, errout.written(), "arguments or stdin do not match") != null);
+    }
 }

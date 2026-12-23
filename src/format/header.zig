@@ -53,12 +53,18 @@ pub const FileHeader = struct {
     /// Decodes the header at the start of data. Checks run in a fixed order:
     /// length, magic, major version, then the header length field.
     pub fn decode(data: []const u8) DecodeError!Decoded {
-        if (data.len < layout.file_header_len) return error.ShortFileHeader;
+        return decodePrefix(data, data.len);
+    }
+
+    /// Reads fixed header fields while checking an extended header against
+    /// the source length, without requiring its uninterpreted bytes in RAM.
+    pub fn decodePrefix(data: []const u8, total_len: usize) DecodeError!Decoded {
+        if (data.len < layout.file_header_len or total_len < layout.file_header_len) return error.ShortFileHeader;
         if (!std.mem.eql(u8, data[0..4], layout.file_magic)) return error.BadMagic;
         const major = bytes.readU16(data, 4);
         if (major != layout.format_major) return error.UnsupportedMajor;
         const len = bytes.readU16(data, 8);
-        if (len < layout.file_header_len or len > data.len) return error.BadHeaderLength;
+        if (len < layout.file_header_len or len > total_len) return error.BadHeaderLength;
         return .{
             .len = len,
             .header = .{
@@ -132,4 +138,14 @@ test "decode accepts a higher minor version and skips extra header bytes" {
     try std.testing.expectEqual(@as(u16, 3), d.header.minor);
     try std.testing.expectEqual(@as(u64, 42), d.header.seed);
     try std.testing.expectEqual(@as(u16, 40), d.len);
+}
+
+test "decodePrefix checks a longer header without borrowing its extension" {
+    var prefix = (FileHeader{ .seed = 9 }).encode();
+    bytes.writeU16(&prefix, 8, 65535);
+    const decoded = try FileHeader.decodePrefix(&prefix, 65535);
+    try std.testing.expectEqual(@as(u16, 65535), decoded.len);
+    try std.testing.expectEqual(@as(u64, 9), decoded.header.seed);
+    try std.testing.expectError(error.BadHeaderLength, FileHeader.decodePrefix(&prefix, 65534));
+    try std.testing.expectError(error.ShortFileHeader, FileHeader.decodePrefix(prefix[0..35], 65535));
 }

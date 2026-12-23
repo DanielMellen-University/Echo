@@ -112,12 +112,34 @@ pub fn setup(gpa: std.mem.Allocator, seed: u64, ticks: u32, jobs: u32) error{ Ou
     const out = try gpa.alloc(Job, jobs);
     var rng = SplitMix64.init(seed);
     for (out, 0..) |*job, i| {
-        const arrival = rng.bounded(ticks);
-        const service = rng.bounded(5) + 1;
-        const priority = rng.bounded(3);
-        job.* = .{ .id = @intCast(i), .arrival = arrival, .service = @intCast(service), .priority = @intCast(priority) };
+        job.* = drawJob(&rng, ticks, @intCast(i));
     }
     return .{ .jobs = out, .rng_state = rng.state };
+}
+
+fn drawJob(rng: *SplitMix64, ticks: u32, id: u32) Job {
+    const arrival = rng.bounded(ticks);
+    const service = rng.bounded(5) + 1;
+    const priority = rng.bounded(3);
+    return .{ .id = id, .arrival = arrival, .service = @intCast(service), .priority = @intCast(priority) };
+}
+
+/// Advances the same setup generator without retaining a job table.
+pub fn setupState(seed: u64, ticks: u32, jobs: u32) error{NoTicks}!u64 {
+    if (ticks == 0) return error.NoTicks;
+    var rng = SplitMix64.init(seed);
+    for (0..jobs) |i| _ = drawJob(&rng, ticks, @intCast(i));
+    return rng.state;
+}
+
+test "replay setup state needs no generated job table" {
+    const gpa = std.testing.allocator;
+    for ([_]u32{ 0, 1, 8, 101 }) |jobs| {
+        const s = try setup(gpa, 6, 13, jobs);
+        defer gpa.free(s.jobs);
+        try std.testing.expectEqual(s.rng_state, try setupState(6, 13, jobs));
+    }
+    try std.testing.expectError(error.NoTicks, setupState(6, 0, 8));
 }
 
 test "setup draws the fixture jobs for seed 6" {
@@ -304,13 +326,22 @@ pub const Sim = struct {
     /// inputs in order. Each record goes to out.add(class, tick, payload):
     /// the inputs, a start, a finish, then the checkpoint.
     pub fn step(self: *Sim, gpa: std.mem.Allocator, arrivals: []const Arrival, out: anytype) !void {
+        for (arrivals) |arrival| try self.acceptArrival(gpa, arrival, out);
+        try self.finishTick(out);
+    }
+
+    /// Accepts one arrival without a separate array for all inputs at a tick.
+    pub fn acceptArrival(self: *Sim, gpa: std.mem.Allocator, arrival: Arrival, out: anytype) !void {
+        const s = &self.state;
+        if (arrival.tick != s.clock) return error.BadInput;
+        try s.queue.append(gpa, .{ .id = arrival.job_id, .priority = arrival.priority, .service = arrival.service });
+        try out.add(.input, s.clock, &arrival.encode());
+    }
+
+    /// Completes the current tick after its last arrival.
+    pub fn finishTick(self: *Sim, out: anytype) !void {
         const s = &self.state;
         const tick = s.clock;
-        for (arrivals) |a| {
-            if (a.tick != tick) return error.BadInput;
-            try s.queue.append(gpa, .{ .id = a.job_id, .priority = a.priority, .service = a.service });
-            try out.add(.input, tick, &a.encode());
-        }
         if (s.running == null) {
             const reverse = if (self.reverse_tie_at) |t| t == tick else false;
             if (pick(s.queue.items, reverse)) |i| {

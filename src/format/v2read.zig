@@ -93,74 +93,81 @@ fn stop(t: *Trace, status: reader.Status, reason: reader.Reason, offset: usize) 
     return .done;
 }
 
-/// Returns null when data is not a format 2.0 trace.
-pub fn detect(gpa: Allocator, data: []const u8, t: *Trace) Allocator.Error!?Opened {
-    const says_v2 = headerSaysV2(data);
+pub const FooterAt = struct { start: usize, footer: footer_mod.Footer };
+pub const Body = struct { first: usize, end: usize, plain_len: usize };
+pub const Classification = union(enum) { not_v2, done, body: Body };
 
-    // A verified footer can identify format 2.0 despite a damaged header.
-    const verified = findVerifiedFooter(data);
+pub fn isFooterCandidate(f: *const [layout.footer_len]u8) bool {
+    return footer_mod.hasStartMagic(f) or footer_mod.hasEndMagic(f);
+}
 
-    if (!says_v2 and verified == null) return null;
+/// Classifies the container from its fixed header and footer facts. Callers
+/// are responsible for checking the digest before supplying verified data.
+pub fn classify(prefix: []const u8, len: usize, verified: ?FooterAt, eof_candidate: ?FooterAt, t: *Trace) Classification {
+    const says_v2 = headerSaysV2(prefix);
+    if (!says_v2 and verified == null) return .not_v2;
 
     t.info.compression = .deflate;
     t.info.digest = .missing;
-    if (data.len >= 8) {
-        t.info.major = bytes.readU16(data, 4);
-        t.info.minor = bytes.readU16(data, 6);
-    } else {
-        t.info.major = layout.format_v2_major;
-    }
-
-    if (verified) |start| {
+    t.info.major = bytes.readU16(prefix, 4);
+    t.info.minor = bytes.readU16(prefix, 6);
+    if (verified) |v| {
         t.info.digest = .verified;
-        return try openVerified(gpa, data, t, start, says_v2);
+        return if (verifiedBody(prefix, len, t, v, says_v2)) |body| .{ .body = body } else .done;
     }
 
-    // No valid digest. Damaged or cut short.
-    if (data.len < layout.file_header_len) {
-        return stop(t, .incomplete, .unverified_tail, 0);
+    if (len < layout.file_header_len) {
+        _ = stop(t, .incomplete, .unverified_tail, 0);
+        return .done;
     }
-    // The footer sits at the end of the file whatever the header length
-    // field says, so a damaged length cannot hide a digest mismatch.
-    if (data.len >= layout.file_header_len + layout.footer_len) {
-        if (candidateAt(data, data.len)) |c| {
+    if (len >= layout.file_header_len + layout.footer_len) {
+        if (eof_candidate) |c| {
             t.info.digest = .mismatch;
-            t.info.digest_value = footer_mod.Footer.decode(data[c.start..][0..layout.footer_len]).digest;
-            return stop(t, .corrupt, .digest_mismatch, c.start + layout.footer_digest_offset);
+            t.info.digest_value = c.footer.digest;
+            _ = stop(t, .corrupt, .digest_mismatch, c.start + layout.footer_digest_offset);
+            return .done;
         }
     }
-    const header_len = bytes.readU16(data, 8);
-    if (header_len < layout.file_header_len or header_len > data.len) {
-        return stop(t, .corrupt, .short_file_header, 8);
+    const header_len = bytes.readU16(prefix, 8);
+    if (header_len < layout.file_header_len or header_len > len) {
+        _ = stop(t, .corrupt, .short_file_header, 8);
+        return .done;
     }
     t.header_len = header_len;
     t.verified_end_offset = header_len;
-    return stop(t, .incomplete, .unverified_tail, header_len);
+    _ = stop(t, .incomplete, .unverified_tail, header_len);
+    return .done;
 }
 
-fn openVerified(gpa: Allocator, data: []const u8, t: *Trace, start: usize, says_v2: bool) Allocator.Error!Opened {
+fn rejectBody(t: *Trace, reason: reader.Reason, offset: usize) ?Body {
+    _ = stop(t, .corrupt, reason, offset);
+    return null;
+}
+
+fn verifiedBody(data: []const u8, len: usize, t: *Trace, verified: FooterAt, says_v2: bool) ?Body {
+    const start = verified.start;
     const end = start + layout.footer_len;
-    const f = footer_mod.Footer.decode(data[start..end][0..layout.footer_len]);
+    const f = verified.footer;
     t.info.digest_value = f.digest;
     t.info.stored_len = f.stored_len;
     t.info.uncompressed_len = f.uncompressed_len;
 
-    if (data.len < layout.file_header_len) return stop(t, .corrupt, .short_file_header, 0).?;
+    if (len < layout.file_header_len) return rejectBody(t, .short_file_header, 0);
     // The digest matched, so the header is exactly as written.
     if (!says_v2 or bytes.readU16(data, 4) != layout.format_v2_major) {
-        return stop(t, .corrupt, .unsupported_major, 4).?;
+        return rejectBody(t, .unsupported_major, 4);
     }
     const header_len = bytes.readU16(data, 8);
     if (header_len < layout.file_header_len or header_len > start) {
-        return stop(t, .corrupt, .short_file_header, 8).?;
+        return rejectBody(t, .short_file_header, 8);
     }
     t.header_len = header_len;
-    if (end != data.len) return stop(t, .corrupt, .trailing_bytes, end).?;
-    if (f.stored_len != start - header_len) return stop(t, .corrupt, .bad_footer, start).?;
+    if (end != len) return rejectBody(t, .trailing_bytes, end);
+    if (f.stored_len != start - header_len) return rejectBody(t, .bad_footer, start);
     if (header_len < 28 or bytes.readU16(data, 26) != layout.compression_deflate) {
-        return stop(t, .corrupt, .bad_footer, 26).?;
+        return rejectBody(t, .bad_footer, 26);
     }
-    if (f.uncompressed_len > max_uncompressed) return stop(t, .corrupt, .bad_footer, start + 12).?;
+    if (f.uncompressed_len > max_uncompressed) return rejectBody(t, .bad_footer, start + 12);
 
     t.header = .{
         .major = layout.format_v2_major,
@@ -174,7 +181,30 @@ fn openVerified(gpa: Allocator, data: []const u8, t: *Trace, start: usize, says_
         .seed = bytes.readU64(data, 28),
     };
 
-    const plain = deflate.decompress(gpa, data[header_len..start], @intCast(f.uncompressed_len)) catch |e| switch (e) {
+    return .{ .first = header_len, .end = start, .plain_len = @intCast(f.uncompressed_len) };
+}
+
+/// Returns null when data is not a format 2.0 trace.
+pub fn detect(gpa: Allocator, data: []const u8, t: *Trace) Allocator.Error!?Opened {
+    const verified_offset = findVerifiedFooter(data);
+    const verified: ?FooterAt = if (verified_offset) |start| .{
+        .start = start,
+        .footer = footer_mod.Footer.decode(data[start..][0..layout.footer_len]),
+    } else null;
+    const eof: ?FooterAt = if (data.len >= layout.file_header_len + layout.footer_len)
+        if (candidateAt(data, data.len)) |c| .{
+            .start = c.start,
+            .footer = footer_mod.Footer.decode(data[c.start..][0..layout.footer_len]),
+        } else null
+    else
+        null;
+    const body = switch (classify(data[0..@min(layout.file_header_len, data.len)], data.len, verified, eof, t)) {
+        .not_v2 => return null,
+        .done => return .done,
+        .body => |b| b,
+    };
+    const header_len = body.first;
+    const plain = deflate.decompress(gpa, data[header_len..body.end], body.plain_len) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return stop(t, .corrupt, .bad_compression, header_len).?,
     };

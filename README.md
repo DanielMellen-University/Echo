@@ -129,6 +129,32 @@ Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chun
 ./zig-out/bin/echo compare clean.echo compact.echo
 ```
 
+## Inspect and replay large traces
+
+`echo inspect` reads verified chunks from a seekable file rather than
+loading the whole trace into memory. `--index` scans again to print the
+rows after the count. Format 1.0 and 2.0 preserve the same status, offsets
+and digest reporting, including on a truncated or corrupt trace.
+
+```sh
+./zig-out/bin/echo inspect compact.echo --index
+./zig-out/bin/echo replay compact.echo --stream
+./zig-out/bin/echo replay compact.echo --stream --reverse-tie-at 6
+```
+
+`replay --stream` supports the seeded job queue, Orbit, and Relic, in
+both formats. It keeps the same result, first mismatching tick, checkpoint
+digests, record details and canonical `--transcript` output as ordinary
+replay. For Relic, pass the same explicit `--relic`, `--program`, stdin
+and arguments as usual. `view` and `compare` still use the in-memory reader.
+
+Streaming holds at most a chunk per cursor, fixed read and decompression
+buffers, and bounded adapter state. Limits are 262,144 waiting job-queue
+jobs, bodies or same-tick Orbit impulses, and the existing Relic input and
+output caps. Exceeding a simulation limit reports exit 4. Keep the input
+file unchanged during these passes. The format's existing 16 MiB chunk and
+2 GiB uncompressed format-2 limits still apply.
+
 ## Record and replay a Relic program
 
 Use a trusted Relic 1.0.53 executable; the build's source revision is pinned in [src/relic/PIN](src/relic/PIN). The runner works with single-file programs and their standard library imports. Make an example file named `example.relic`:

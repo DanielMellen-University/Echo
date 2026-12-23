@@ -54,6 +54,10 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
 }
 
 pub fn writeSummary(writer: anytype, trace: *const format.Trace) !void {
+    try writeSummaryCount(writer, trace, trace.chunks.items.len);
+}
+
+fn writeSummaryCount(writer: anytype, trace: *const format.Trace, chunk_count: usize) !void {
     try writer.print("status: {s}\n", .{@tagName(trace.status)});
     if (trace.reason != .none) {
         try writer.print("reason: {s}\n", .{@tagName(trace.reason)});
@@ -99,7 +103,7 @@ pub fn writeSummary(writer: anytype, trace: *const format.Trace) !void {
     }
     const has_terminal = trace.terminal != null;
     try writer.print("chunks: {d} (event_chunks: {d}, terminal: {s})\n", .{
-        trace.chunks.items.len,
+        chunk_count,
         trace.tally.event_chunks,
         if (has_terminal) "yes" else "no",
     });
@@ -129,23 +133,22 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         .ok => |o| o,
     };
 
-    const data = fs.readAll(gpa, io, opts.path) catch |e| {
-        if (e == error.OutOfMemory) return e;
-        try err.print("echo inspect: cannot read '{s}': {s}\n", .{ opts.path, @errorName(e) });
-        return exit.io_error;
-    };
-    defer gpa.free(data);
-
-    var trace = try format.read(gpa, data);
-    defer trace.deinit(gpa);
-
-    try writeSummary(out, &trace);
+    const file = fs.openTrace(io, opts.path) catch |e| return reportRead(opts.path, e, err);
+    defer file.handle.close(io);
+    const src = file.source();
+    const plan = format.stream.Plan.prepare(src) catch |e| return reportRead(opts.path, e, err);
+    const summary = format.stream.summarize(gpa, src, plan) catch |e| return reportRead(opts.path, e, err);
+    try writeSummaryCount(out, &summary.trace, summary.chunk_count);
 
     if (opts.show_index) {
-        const entries = try format.rebuildIndex(gpa, data);
-        defer gpa.free(entries);
-        try out.print("index ({d} entries):\n", .{entries.len});
-        for (entries) |e| {
+        // The heading needs a verified count. Re-read one chunk at a time
+        // to emit the index, rather than storing all rows in the first pass.
+        var input: format.stream.BodyReader = undefined;
+        var scanner = plan.scanner(gpa, input.init(src, plan));
+        defer scanner.deinit();
+        try out.print("index ({d} entries):\n", .{summary.chunk_count});
+        while (scanner.nextChunk() catch |e| return reportRead(opts.path, e, err)) |verified| {
+            const e = verified.info;
             try out.print("  seq={d} offset={d} type={s} first_tick={d} events={d}\n", .{
                 e.sequence,
                 e.offset,
@@ -155,8 +158,13 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
             });
         }
     }
+    return exit.fromStatus(summary.trace.status);
+}
 
-    return exit.fromStatus(trace.status);
+fn reportRead(path: []const u8, e: anyerror, err: anytype) !u8 {
+    if (e == error.OutOfMemory) return error.OutOfMemory;
+    try err.print("echo inspect: cannot read '{s}': {s}\n", .{ path, @errorName(e) });
+    return exit.io_error;
 }
 
 test "parseOptions handles path, --index, help, and errors" {

@@ -8,6 +8,10 @@ const pin = @import("../relic/pin.zig");
 const args = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
+const format = @import("../format.zig");
+const replay_mod = @import("../replay.zig");
+const relic_verify = @import("../relic/verify.zig");
+const relic_record = @import("../relic/record.zig");
 
 pub const Options = struct {
     executable: ?[]const u8 = null,
@@ -90,4 +94,18 @@ pub fn report(command: []const u8, failure: anyerror, err: anytype) !u8 {
         error.RelicOptionsRequired, error.AbsoluteExecutableRequired, error.WindowsExeRequired, error.TooManyRelicArgs, error.RelicArgsTooLarge, error.InvalidRelicArg => exit.usage,
         else => exit.io_error,
     };
+}
+
+pub fn replayTrace(gpa: std.mem.Allocator, io: Io, trace: *const format.Trace, opts: Options) !replay_mod.Verdict {
+    _ = try relic_verify.validate(trace);
+    const executable = opts.executable orelse return error.RelicOptionsRequired;
+    const local = try Local.read(gpa, io, opts);
+    defer local.deinit(gpa);
+    const digest = try relic_verify.requireInvocation(gpa, trace, local.source, local.invocation);
+    var recorded = try replay_mod.run.fromTrace(gpa, trace);
+    errdefer recorded.deinit();
+    const captured = try host.execute(gpa, io, executable, local.source, local.invocation);
+    defer captured.deinit(gpa);
+    const replayed = try relic_record.makeInvocation(gpa, digest, local.invocation, captured.output());
+    return .{ .recorded = recorded, .replayed = replayed };
 }
