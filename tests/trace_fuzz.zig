@@ -293,6 +293,7 @@ test "unrelated short data terminates with bounded diagnostics" {
 const Mutation = enum {
     sparse,
     delete_span,
+    insert_span,
 };
 
 const mutation_rounds = 32;
@@ -309,6 +310,7 @@ fn mutate(dst: []u8, bytes: []const u8, kind: Mutation, rng: *echo.SplitMix64) [
     return switch (kind) {
         .sparse => sparse(dst[0..bytes.len], rng),
         .delete_span => removeSpan(dst, bytes, rng),
+        .insert_span => insertSpan(dst, bytes, rng),
     };
 }
 
@@ -362,4 +364,18 @@ fn removeSpan(dst: []u8, bytes: []const u8, rng: *echo.SplitMix64) []const u8 {
 
 test "seeded span deletion exercises shifted framing in either format" {
     try runMutationMatrix(.delete_span);
+}
+
+fn insertSpan(dst: []u8, bytes: []const u8, rng: *echo.SplitMix64) []const u8 {
+    const available = @min(16, dst.len - bytes.len);
+    if (available == 0) return dst[0..bytes.len];
+    const start = choose(rng, bytes.len + 1);
+    const count = 1 + choose(rng, available);
+    for (dst[start..][0..count]) |*b| b.* = @truncate(rng.next());
+    @memcpy(dst[start + count ..][0 .. bytes.len - start], bytes[start..]);
+    return dst[0 .. bytes.len + count];
+}
+
+test "seeded insertion stays within the case buffer budget" {
+    try runMutationMatrix(.insert_span);
 }
