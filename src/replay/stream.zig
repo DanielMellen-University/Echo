@@ -319,3 +319,18 @@ test "large synthetic replay fits a deterministic fixed allocator in both format
         try std.testing.expectEqual(sim.state.digest(), result.final_checkpoint.?);
     }
 }
+
+test "bounded replay reports explicit live job limit without collecting arrivals" {
+    const gpa = std.testing.allocator;
+    const baseline = @import("run.zig");
+    var rec = try baseline.record(gpa, .{ .seed = 9, .ticks = 1, .jobs = 6 });
+    defer rec.deinit();
+    const full = try baseline.encode(gpa, rec, 9);
+    defer gpa.free(full);
+    const mem = format.source.Memory{ .data = full };
+    const prep = try prepare(gpa, mem.source());
+    try std.testing.expectError(error.TooLarge, verify(gpa, mem.source(), prep, .{ .max_waiting_jobs = 1 }));
+    var bounded = try verify(gpa, mem.source(), prep, .{ .max_waiting_jobs = 6 });
+    defer bounded.deinit(gpa);
+    try std.testing.expect(bounded.mismatch == null);
+}
