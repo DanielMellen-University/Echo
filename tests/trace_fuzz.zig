@@ -35,6 +35,7 @@ fn expectBoundedRead(bytes: []const u8, status: ?format.Status) !void {
     defer trace.deinit(ally);
     if (status) |expected| try std.testing.expectEqual(expected, trace.status);
     try checkClassification(bytes.len, &trace);
+    try checkChunkBoundaries(bytes, &trace);
 }
 
 fn checkClassification(file_len: usize, trace: *const format.Trace) !void {
@@ -49,6 +50,26 @@ fn checkClassification(file_len: usize, trace: *const format.Trace) !void {
         try std.testing.expect(trace.first_bad_offset != null);
         try std.testing.expect(trace.first_bad_offset.? <= logical_len);
         try std.testing.expect(trace.verified_end_offset <= logical_len);
+    }
+}
+
+fn checkChunkBoundaries(file: []const u8, trace: *const format.Trace) !void {
+    const logical = trace.owned orelse file;
+    var offset = trace.header_len;
+    for (trace.chunks.items, 0..) |ch, sequence| {
+        try std.testing.expectEqual(sequence, @as(usize, ch.sequence));
+        try std.testing.expectEqual(offset, ch.offset);
+        try std.testing.expect(offset <= logical.len);
+        const length = format.layout.chunk_overhead + @as(usize, ch.payload_len);
+        try std.testing.expect(length <= logical.len - offset);
+        offset += length;
+        if (ch.chunk_type == .terminal) {
+            try std.testing.expectEqual(sequence + 1, trace.chunks.items.len);
+        }
+    }
+    if (trace.chunks.items.len > 0) {
+        const verified_len = if (trace.status == .complete and trace.owned != null) file.len else offset;
+        try std.testing.expectEqual(verified_len, trace.verified_end_offset);
     }
 }
 
