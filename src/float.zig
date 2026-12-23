@@ -243,3 +243,58 @@ test "order keys sort values numerically with NaN last" {
     try std.testing.expectEqual(orderKey32(-0.0), orderKey32(0.0));
     try std.testing.expect(orderKey32(std.math.inf(f32)) < orderKey32(std.math.nan(f32)));
 }
+
+/// Writes the canonical encoding of v into buf at offset. The caller checks
+/// that 8 bytes fit, as with the integer writers in format/bytes.zig.
+pub fn write64(buf: []u8, offset: usize, v: f64) void {
+    @memcpy(buf[offset..][0..8], &encode64(v));
+}
+
+/// Writes the canonical f32 encoding of v into buf at offset.
+pub fn write32(buf: []u8, offset: usize, v: f32) void {
+    @memcpy(buf[offset..][0..4], &encode32(v));
+}
+
+pub const ReadError = DecodeError || error{OutOfBounds};
+
+/// Reads a canonical f64 from buf at offset.
+pub fn read64(buf: []const u8, offset: usize) ReadError!f64 {
+    if (offset > buf.len or buf.len - offset < 8) return error.OutOfBounds;
+    return decode64(buf[offset..][0..8]);
+}
+
+/// Reads a canonical f32 from buf at offset.
+pub fn read32(buf: []const u8, offset: usize) ReadError!f32 {
+    if (offset > buf.len or buf.len - offset < 4) return error.OutOfBounds;
+    return decode32(buf[offset..][0..4]);
+}
+
+/// Appends the canonical encoding of v to a byte list being built, for
+/// canonical state and event payloads.
+pub fn append64(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: f64) std.mem.Allocator.Error!void {
+    try out.appendSlice(gpa, &encode64(v));
+}
+
+/// Appends the canonical f32 encoding of v to a byte list.
+pub fn append32(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: f32) std.mem.Allocator.Error!void {
+    try out.appendSlice(gpa, &encode32(v));
+}
+
+test "write, read, and append agree with encode" {
+    const gpa = std.testing.allocator;
+    var buf: [16]u8 = @splat(0xaa);
+    write64(&buf, 2, -2.5);
+    write32(&buf, 10, 0.5);
+    try std.testing.expectEqual(@as(f64, -2.5), try read64(&buf, 2));
+    try std.testing.expectEqual(@as(f32, 0.5), try read32(&buf, 10));
+    try std.testing.expectError(error.OutOfBounds, read64(&buf, 9));
+    try std.testing.expectError(error.OutOfBounds, read32(&buf, 13));
+    try std.testing.expectError(error.OutOfBounds, read64(&buf, 100));
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try append64(gpa, &out, 1.0);
+    try append32(gpa, &out, -0.0);
+    try std.testing.expectEqualSlices(u8, &encode64(1.0), out.items[0..8]);
+    try std.testing.expectEqualSlices(u8, &@as([4]u8, @splat(0)), out.items[8..12]);
+}
