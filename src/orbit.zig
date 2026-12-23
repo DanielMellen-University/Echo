@@ -466,3 +466,92 @@ test "an encoded orbit recording reads back complete in both formats" {
         try std.testing.expectEqual(rec.items().len, t.events.items.len);
     }
 }
+
+pub const ReplayError = error{
+    TraceNotComplete,
+    SchemaMismatch,
+    TooLarge,
+};
+
+/// Replays a complete orbit trace on the virtual clock. The adapter starts
+/// from the header seed, takes the body and tick counts from the setup
+/// input, and takes its impulses from the recorded input events.
+pub fn replayTrace(gpa: std.mem.Allocator, trace: *const format.Trace) !Recording {
+    if (trace.status != .complete) return error.TraceNotComplete;
+    const h = trace.header orelse return error.TraceNotComplete;
+    if (h.schema_id != schema_id or h.schema_version != schema_version) return error.SchemaMismatch;
+    const events = trace.events.items;
+    if (events.len == 0 or events[0].event.class != .input) return error.BadInput;
+    const setup_input = try SetupInput.decode(events[0].event.payload);
+    if (setup_input.ticks > std.math.maxInt(u32)) return error.TooLarge;
+    const ticks: u32 = @intCast(setup_input.ticks);
+
+    const s = try setup(gpa, h.seed, setup_input.bodies);
+    defer gpa.free(s.bodies);
+    var sim = Sim.init(h.seed, s.rng_state, s.bodies);
+    var out = Recording.init(gpa);
+    errdefer out.deinit();
+    try out.add(.input, 0, &setup_input.encode());
+
+    var impulses: std.ArrayList(Impulse) = .empty;
+    defer impulses.deinit(gpa);
+    var next: usize = 1;
+    var clock = replay.VirtualClock.init(ticks);
+    while (clock.next()) |tick| {
+        impulses.clearRetainingCapacity();
+        while (next < events.len and events[next].event.tick == tick) : (next += 1) {
+            const ev = events[next].event;
+            if (ev.class == .input) try impulses.append(gpa, try Impulse.decode(ev.payload, tick));
+        }
+        try sim.step(impulses.items, &out);
+    }
+    return out;
+}
+
+/// Replays an orbit trace and keeps both runs for comparison.
+pub fn verify(gpa: std.mem.Allocator, trace: *const format.Trace) !replay.Verdict {
+    var recorded = try replay.run.fromTrace(gpa, trace);
+    errdefer recorded.deinit();
+    const replayed = try replayTrace(gpa, trace);
+    return .{ .recorded = recorded, .replayed = replayed };
+}
+
+test "replay reproduces a fresh orbit recording exactly" {
+    const gpa = std.testing.allocator;
+    var rec = try record(gpa, .{ .seed = 41, .ticks = 30, .bodies = 5 });
+    defer rec.deinit();
+    const data = try encode(gpa, rec, 41, 2);
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    var v = try verify(gpa, &t);
+    defer v.deinit();
+    try std.testing.expect(v.mismatch() == null);
+}
+
+test "a reversed impulse diverges at its tick and other schemas are refused" {
+    const gpa = std.testing.allocator;
+    // Find a tick that carries an impulse in the clean run.
+    var clean = try record(gpa, .{ .seed = 6, .ticks = 40, .bodies = 4 });
+    defer clean.deinit();
+    var impulse_tick: ?u64 = null;
+    for (clean.items()) |r| {
+        if (r.class == .input and r.payload.len == impulse_payload_len) {
+            impulse_tick = r.tick;
+            break;
+        }
+    }
+    const tick = impulse_tick.?;
+    var diverged = try record(gpa, .{ .seed = 6, .ticks = 40, .bodies = 4, .reverse_impulse_at = tick });
+    defer diverged.deinit();
+    const m = replay.firstMismatch(clean.items(), diverged.items()).?;
+    try std.testing.expectEqual(tick, m.tick);
+
+    var w = try format.Writer.init(gpa, .{ .header = .{ .schema_id = 1 } });
+    defer w.deinit();
+    const data = try w.finish();
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    try std.testing.expectError(error.SchemaMismatch, replayTrace(gpa, &t));
+}
