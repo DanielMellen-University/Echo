@@ -106,12 +106,12 @@ print(words[0], os.read_line())
 Create a file named `input.txt` containing one line, then run:
 
 ```sh
-echo record --demo relic --relic /absolute/path/to/relic --program example.relic --stdin input.txt --out run.echo -- hello
-echo replay run.echo --relic /absolute/path/to/relic --program example.relic --stdin input.txt -- hello
-echo compare run.echo run.echo
+./zig-out/bin/echo record --demo relic --relic /absolute/path/to/relic --program example.relic --stdin input.txt --out run.echo -- hello
+./zig-out/bin/echo replay run.echo --relic /absolute/path/to/relic --program example.relic --stdin input.txt -- hello
+./zig-out/bin/echo compare run.echo run.echo
 ```
 
-On Windows, pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains the source fingerprint, literal arguments, stdin, output, and exit code. It can contain private data; treat it accordingly. Echo runs your chosen program with your permissions, not in a security sandbox.
+On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains the source fingerprint, literal arguments, stdin, output, and exit code. It can contain private data; treat it accordingly. Echo runs your chosen program with your permissions, not in a security sandbox.
 
 ## Out of v1
 

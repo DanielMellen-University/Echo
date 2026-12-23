@@ -193,7 +193,11 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     if (!transcript_to_stdout) {
         const h = trace.header.?;
         try out.writeAll("result: match\n");
-        try out.print("seed: {d}\n", .{h.seed});
+        if (is_relic) {
+            try out.writeAll("producer: relic\n");
+        } else {
+            try out.print("seed: {d}\n", .{h.seed});
+        }
         try out.print("ticks: {d}\n", .{trace.tally.finalTick() + 1});
         try out.print("records: {d}\n", .{verdict.replayed.items().len});
         try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(verdict.replayed.items()));
