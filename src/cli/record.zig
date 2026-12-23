@@ -135,15 +135,26 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         }
     }
 
-    var rec = try replay.record(gpa, .{
-        .seed = opts.seed,
-        .ticks = opts.ticks,
-        .jobs = opts.jobs,
-        .reverse_tie_at = opts.reverse_tie_at,
-    });
+    var rec = switch (opts.demo) {
+        .jobqueue => try replay.record(gpa, .{
+            .seed = opts.seed,
+            .ticks = opts.ticks,
+            .jobs = opts.jobs,
+            .reverse_tie_at = opts.reverse_tie_at,
+        }),
+        .orbit => try orbit.record(gpa, .{
+            .seed = opts.seed,
+            .ticks = opts.ticks,
+            .bodies = opts.jobs,
+            .reverse_impulse_at = opts.reverse_tie_at,
+        }),
+    };
     defer rec.deinit();
 
-    const encoded = try replay.encodeVersion(gpa, rec, opts.seed, opts.format_major);
+    const encoded = switch (opts.demo) {
+        .jobqueue => try replay.encodeVersion(gpa, rec, opts.seed, opts.format_major),
+        .orbit => try orbit.encode(gpa, rec, opts.seed, opts.format_major),
+    };
     defer gpa.free(encoded);
 
     fs.writeAll(io, opts.out_path, encoded) catch |e| {
@@ -166,7 +177,12 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
     try out.print("recorded {s}\n", .{opts.out_path});
     try out.print("seed: {d}\n", .{opts.seed});
     try out.print("ticks: {d}\n", .{opts.ticks});
-    try out.print("jobs: {d}\n", .{opts.jobs});
+    if (opts.demo == .orbit) {
+        try out.writeAll("demo: orbit\n");
+        try out.print("bodies: {d}\n", .{opts.jobs});
+    } else {
+        try out.print("jobs: {d}\n", .{opts.jobs});
+    }
     if (opts.reverse_tie_at) |t| try out.print("reverse_tie_at: {d}\n", .{t});
     try out.print("events: {d} (inputs: {d}, observations: {d}, checkpoints: {d})\n", .{
         rec.items().len,
@@ -292,4 +308,21 @@ test "parseOptions selects the demo" {
     try std.testing.expectEqual(Demo.jobqueue, d.ok.demo);
     try std.testing.expect(parseOptions(&.{ "--out", "o.echo", "--demo", "bogus" }) == .err);
     try std.testing.expect(parseOptions(&.{ "--out", "o.echo", "--demo" }) == .err);
+}
+
+test "run records the orbit demo" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/orbit.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+    const code = try run(gpa, io, &.{ "--out", path, "--demo", "orbit", "--format", "2" }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, code);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "demo: orbit\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "bodies: 8\n") != null);
 }
