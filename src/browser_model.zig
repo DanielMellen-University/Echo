@@ -146,3 +146,117 @@ test "paging bounds payload, preserves checkpoints and excludes an unverified ta
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"class\":\"checkpoint\"") == null);
     try std.testing.expect(output.written().len < 512);
 }
+
+pub const CompareStatus = enum { match, mismatch, incomplete_or_corrupt, schema_mismatch, invalid_relic };
+
+pub const Comparison = struct {
+    status: CompareStatus,
+    tick: ?u64 = null,
+    left_index: usize = 0,
+    right_index: usize = 0,
+
+    pub fn write(self: Comparison, writer: *std.Io.Writer) !void {
+        var tick: [20]u8 = undefined;
+        try std.json.Stringify.value(.{
+            .status = @tagName(self.status),
+            .tick = if (self.tick) |t| std.fmt.bufPrint(&tick, "{d}", .{t}) catch unreachable else null,
+            .left_index = self.left_index,
+            .right_index = self.right_index,
+        }, .{}, writer);
+    }
+};
+
+const AtTick = struct { record: format.reader.TraceEvent, start: usize };
+
+const IndexedCursor = struct {
+    cursor: format.stream.EventCursor,
+    offset: usize = 0,
+    tick: ?u64 = null,
+    tick_start: usize = 0,
+
+    fn next(self: *IndexedCursor) !?AtTick {
+        while (try self.cursor.next()) |record| {
+            const tick = record.event.tick;
+            if (self.tick == null or self.tick.? != tick) {
+                self.tick = tick;
+                self.tick_start = self.offset;
+            }
+            self.offset += 1;
+            if (record.event.isOptional()) continue;
+            return .{ .record = record, .start = self.tick_start };
+        }
+        return null;
+    }
+};
+
+/// Compare complete same-schema recordings without replaying or executing
+/// either one. Only one verified chunk per side can be held at a time.
+pub fn compare(gpa: std.mem.Allocator, left: Trace, left_bytes: []const u8, right: Trace, right_bytes: []const u8) !Comparison {
+    const lhs = left.summary.trace;
+    const rhs = right.summary.trace;
+    if (lhs.status != .complete or rhs.status != .complete) return .{ .status = .incomplete_or_corrupt };
+    const a = lhs.header.?;
+    const b = rhs.header.?;
+    if (a.schema_id != b.schema_id or a.schema_version != b.schema_version) return .{ .status = .schema_mismatch };
+    const lmem = format.source.Memory{ .data = left_bytes };
+    const rmem = format.source.Memory{ .data = right_bytes };
+    var lbody: format.stream.BodyReader = undefined;
+    var rbody: format.stream.BodyReader = undefined;
+    var lscanner = left.plan.scanner(gpa, lbody.init(lmem.source(), left.plan));
+    defer lscanner.deinit();
+    var rscanner = right.plan.scanner(gpa, rbody.init(rmem.source(), right.plan));
+    defer rscanner.deinit();
+    var lcursor = IndexedCursor{ .cursor = .{ .scanner = &lscanner } };
+    var rcursor = IndexedCursor{ .cursor = .{ .scanner = &rscanner } };
+    while (true) {
+        const l = try lcursor.next();
+        const r = try rcursor.next();
+        if (l == null and r == null) return .{ .status = .match };
+        if (l != null and r != null) {
+            const le = l.?.record.event;
+            const re = r.?.record.event;
+            if (le.tick == re.tick and le.ordinal == re.ordinal and le.class == re.class and std.mem.eql(u8, le.payload, re.payload)) continue;
+        }
+        const lt = if (l) |entry| entry.record.event.tick else std.math.maxInt(u64);
+        const rt = if (r) |entry| entry.record.event.tick else std.math.maxInt(u64);
+        return .{
+            .status = .mismatch,
+            .tick = @min(lt, rt),
+            .left_index = if (l) |at| at.start else lcursor.offset -| 1,
+            .right_index = if (r) |at| at.start else rcursor.offset -| 1,
+        };
+    }
+}
+
+fn sampleComparison(gpa: std.mem.Allocator, changed: bool) ![]u8 {
+    var w = try format.Writer.init(gpa, .{});
+    defer w.deinit();
+    const ext: format.Class = @fromBackingInt(@intCast(80));
+    try w.append(.{ .class = ext, .flags = format.event.flag_optional, .tick = 1, .ordinal = 0, .payload = if (changed) "b" else "a" });
+    try w.append(.{ .class = .checkpoint, .tick = 1, .ordinal = 1, .payload = "constant" });
+    try w.endChunk();
+    var payload: [max_preview_bytes + 1]u8 = @splat('x');
+    if (changed) payload[payload.len - 1] = 'y';
+    try w.append(.{ .class = .observation, .tick = 4, .ordinal = 0, .payload = &payload });
+    try w.append(.{ .class = .checkpoint, .tick = 6, .ordinal = 0, .payload = "constant" });
+    return w.finish();
+}
+
+test "comparison chooses earliest difference beyond previews and ignores optional data" {
+    const gpa = std.testing.allocator;
+    const lhs = try sampleComparison(gpa, false);
+    defer gpa.free(lhs);
+    const rhs_raw = try sampleComparison(gpa, true);
+    defer gpa.free(rhs_raw);
+    const rhs = try format.container.encodeV2(gpa, rhs_raw);
+    defer gpa.free(rhs);
+    const l = try open(gpa, lhs);
+    const r = try open(gpa, rhs);
+    const m = try compare(gpa, l, lhs, r, rhs);
+    try std.testing.expectEqual(CompareStatus.mismatch, m.status);
+    try std.testing.expectEqual(@as(?u64, 4), m.tick);
+    try std.testing.expectEqual(@as(usize, 2), m.left_index);
+    try std.testing.expectEqual(@as(usize, 2), m.right_index);
+    try std.testing.expectEqual(CompareStatus.match, (try compare(gpa, l, lhs, l, lhs)).status);
+    try std.testing.expectEqual(CompareStatus.incomplete_or_corrupt, (try compare(gpa, l, lhs, try open(gpa, rhs[0 .. rhs.len - 1]), rhs[0 .. rhs.len - 1])).status);
+}
