@@ -13,6 +13,7 @@ pub const format = @import("format.zig");
 pub const jobqueue = @import("jobqueue.zig");
 pub const replay = @import("replay.zig");
 pub const relic_schema = @import("relic/schema.zig");
+pub const relic_input = @import("relic/input.zig");
 pub const cli = @import("cli.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
 
