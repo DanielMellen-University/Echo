@@ -35,3 +35,22 @@ test "v1 corpus preserves the documented fixture classifications" {
         try std.testing.expectEqual(@as(u16, 1), trace.info.major);
     }
 }
+
+test "derive equivalent v2 corpus seeds from valid repository fixtures" {
+    const ally = std.testing.allocator;
+    for (seeds) |seed| {
+        if (seed.status != .complete) continue;
+        errdefer std.debug.print("v2 seed derived from: {s}\n", .{seed.path});
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        if (bytes.len > max_fixture_bytes) return error.OverBudgetFixture;
+        const packed_bytes = try format.container.encodeV2(ally, bytes);
+        defer ally.free(packed_bytes);
+        if (packed_bytes.len > max_fixture_bytes) return error.OverBudgetFixture;
+        var trace = try format.read(ally, packed_bytes);
+        defer trace.deinit(ally);
+        try std.testing.expectEqual(format.Status.complete, trace.status);
+        try std.testing.expectEqual(@as(u16, 2), trace.info.major);
+        try std.testing.expectEqual(packed_bytes.len, trace.verified_end_offset);
+    }
+}
