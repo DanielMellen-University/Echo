@@ -203,3 +203,112 @@ test "event cursor preserves a tick spanning multiple chunks" {
     try std.testing.expect((try cursor.next()) == null);
     try std.testing.expectEqual(reader.Status.complete, scanner.trace.status);
 }
+
+const source = @import("source.zig");
+const v2 = @import("v2read.zig");
+const flate = std.compress.flate;
+
+/// Stores fixed metadata only; a verified whole-file digest is checked before
+/// a compressed body is opened.
+pub const Plan = struct {
+    trace: reader.Trace,
+    logical_end: usize,
+    file_end: usize,
+    packed_body: ?v2.Body = null,
+
+    pub fn prepare(src: source.Source) error{ReadFailed}!Plan {
+        const candidates = try @import("stream_footer.zig").detect(src);
+        var prefix_buffer: [layout.file_header_len]u8 = undefined;
+        const prefix = prefix_buffer[0..@min(src.len, prefix_buffer.len)];
+        try src.readAll(0, prefix);
+        var t = reader.Trace{};
+        switch (v2.classify(prefix, src.len, candidates.verified, candidates.eof, &t)) {
+            .not_v2 => t = headerV1(prefix, src.len),
+            .done => {},
+            .body => |body| {
+                const length_ok = try validateDeflate(src, body);
+                if (!length_ok) {
+                    t.setResult(.corrupt, .bad_compression, body.first);
+                    return .{ .trace = t, .logical_end = src.len, .file_end = src.len };
+                }
+                return .{ .trace = t, .logical_end = body.first + body.plain_len, .file_end = src.len, .packed_body = body };
+            },
+        }
+        return .{ .trace = t, .logical_end = src.len, .file_end = src.len };
+    }
+
+    pub fn scanner(self: Plan, gpa: std.mem.Allocator, input: *std.Io.Reader) Scanner {
+        return Scanner.init(gpa, input, self.trace, self.logical_end, self.file_end);
+    }
+};
+
+const input_window_bytes = 16 * 1024;
+
+/// Reopen either body with borrowed, fixed-size storage. This value is
+/// pinned from init until the returned reader is no longer used.
+pub const BodyReader = struct {
+    range: source.Range,
+    inflater: flate.Decompress,
+    raw_buffer: [input_window_bytes]u8,
+    deflate_window: [flate.max_window_len]u8,
+
+    pub fn init(self: *BodyReader, src: source.Source, plan: Plan) *std.Io.Reader {
+        const first = @min(plan.trace.header_len, src.len);
+        const end = if (plan.packed_body) |body| body.end else src.len;
+        self.range = .init(src, first, end, &self.raw_buffer);
+        if (plan.packed_body == null) return &self.range.reader;
+        self.inflater = .init(&self.range.reader, .raw, &self.deflate_window);
+        return &self.inflater.reader;
+    }
+};
+
+fn validateDeflate(src: source.Source, body: v2.Body) error{ReadFailed}!bool {
+    var packed_buffer: [input_window_bytes]u8 = undefined;
+    var deflate_window: [flate.max_window_len]u8 = undefined;
+    var range = source.Range.init(src, body.first, body.end, &packed_buffer);
+    var decoder = flate.Decompress.init(&range.reader, .raw, &deflate_window);
+    var scratch: [4096]u8 = undefined;
+    var remaining = body.plain_len;
+    while (remaining > 0) {
+        const n = decoder.reader.readSliceShort(scratch[0..@min(remaining, scratch.len)]) catch {
+            if (range.failed) return error.ReadFailed;
+            return false;
+        };
+        if (n == 0) return false;
+        remaining -= n;
+    }
+    // Check both that the decoded size is exact and the packed stream
+    // consumes every byte in its declared span.
+    _ = decoder.reader.takeByte() catch |e| switch (e) {
+        error.EndOfStream => return range.consumedPosition() == body.end,
+        error.ReadFailed => {
+            if (range.failed) return error.ReadFailed;
+            return false;
+        },
+    };
+    return false;
+}
+
+test "v2 plans retain stored metadata and report file versus logical offsets" {
+    const gpa = std.testing.allocator;
+    var w = try @import("writer.zig").Writer.init(gpa, .{});
+    defer w.deinit();
+    try w.append(.{ .class = .checkpoint, .tick = 5, .ordinal = 0, .payload = "digest" });
+    const raw = try w.finish();
+    defer gpa.free(raw);
+    const packed_bytes = try @import("container.zig").encodeV2(gpa, raw);
+    defer gpa.free(packed_bytes);
+    const mem = source.Memory{ .data = packed_bytes, .max_read = 2 };
+    const plan = try Plan.prepare(mem.source());
+    try std.testing.expectEqual(reader.DigestStatus.verified, plan.trace.info.digest);
+    var input: BodyReader = undefined;
+    var scanner = plan.scanner(gpa, input.init(mem.source(), plan));
+    defer scanner.deinit();
+    const first = (try scanner.nextChunk()).?;
+    try std.testing.expectEqual(@as(usize, layout.file_header_len), first.info.offset);
+    _ = (try scanner.nextChunk()).?;
+    try std.testing.expect((try scanner.nextChunk()) == null);
+    try std.testing.expectEqual(reader.Status.complete, scanner.trace.status);
+    try std.testing.expectEqual(packed_bytes.len, scanner.trace.verified_end_offset);
+    try std.testing.expectEqual(@as(u16, 2), scanner.trace.header.?.major);
+}

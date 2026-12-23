@@ -89,6 +89,7 @@ pub const Range = struct {
     source_: Source,
     next: usize,
     end: usize,
+    failed: bool = false,
     reader: std.Io.Reader,
 
     pub fn init(src: Source, first: usize, end: usize, buffer: []u8) Range {
@@ -113,16 +114,22 @@ pub const Range = struct {
         const room = w.buffer.len - w.end;
         if (room > 0) {
             const n = @min(room, available);
-            try self.source_.readAll(self.next, w.buffer[w.end..][0..n]);
+            try self.fill(w.buffer[w.end..][0..n]);
             w.end += n;
             self.next += n;
             return n;
         }
         const n = @min(scratch.len, available);
-        try self.source_.readAll(self.next, scratch[0..n]);
+        try self.fill(scratch[0..n]);
         const written = try w.write(scratch[0..n]);
         self.next += written;
         return written;
+    }
+    fn fill(self: *Range, output: []u8) error{ReadFailed}!void {
+        self.source_.readAll(self.next, output) catch {
+            self.failed = true;
+            return error.ReadFailed;
+        };
     }
 };
 
