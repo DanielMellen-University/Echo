@@ -90,3 +90,32 @@ test("incomplete and corrupt input show existing diagnostics and only verified r
   assert.equal(empty.reason, "short_file_header");
   assert.deepEqual(b.page(0), []);
 });
+
+test("pages verified events in order and compares full payloads across formats", () => {
+  const b = harness();
+  const length = b.load(0, trace("pages.echo", "--ticks", "130", "--jobs", "1")).events;
+  assert.ok(length > b.core.pageSize());
+  const p0 = b.page(0, 0);
+  const p1 = b.page(0, b.core.pageSize());
+  assert.equal(p0.length, 100);
+  assert.equal(p1.length, length - 100);
+  const last = p0.at(-1);
+  const first = p1[0];
+  assert.ok(BigInt(last.tick) < BigInt(first.tick) || last.tick === first.tick && last.ordinal < first.ordinal);
+  assert.deepEqual(b.page(0, 4_294_967_295), []);
+
+  const baseline = trace("comparison-1.echo", "--format", "1");
+  b.load(0, baseline);
+  b.load(1, trace("comparison-same.echo", "--format", "2"));
+  assert.equal(b.compare().status, "match");
+
+  b.load(1, trace("comparison-diff.echo", "--format", "2", "--reverse-tie-at", "6"));
+  const divergence = b.compare();
+  assert.equal(divergence.status, "mismatch");
+  assert.equal(divergence.tick, "6");
+  assert.equal(b.page(0, divergence.left_index)[0].tick, "6");
+  assert.equal(b.page(1, divergence.right_index)[0].tick, "6");
+
+  b.load(1, trace("comparison-orbit.echo", "--format", "2", "--demo", "orbit"));
+  assert.equal(b.compare().status, "schema_mismatch");
+});
