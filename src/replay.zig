@@ -8,6 +8,7 @@ pub const clock = @import("replay/clock.zig");
 pub const transcript = @import("replay/transcript.zig");
 pub const compare = @import("replay/compare.zig");
 pub const run = @import("replay/run.zig");
+pub const stream = @import("replay/stream.zig");
 
 pub const Record = recording.Record;
 pub const Recording = recording.Recording;
