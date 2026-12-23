@@ -510,3 +510,73 @@ test "initialState opens a comparison on the mismatching tick" {
     try std.testing.expectEqual(@as(?u64, 0), model.tickAt(state.cursor));
     _ = io;
 }
+
+test "run compares a format 1.0 trace with a format 2.0 trace" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const v1 = try smallTrace(gpa, &.{ 0xaa, 0xbb });
+    defer gpa.free(v1);
+    const v2 = try format.container.encodeV2(gpa, v1);
+    defer gpa.free(v2);
+    const v1_path = try writeTrace(gpa, io, &tmp, "v1.echo", v1);
+    defer gpa.free(v1_path);
+    const v2_path = try writeTrace(gpa, io, &tmp, "v2.echo", v2);
+    defer gpa.free(v2_path);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const code = try run(gpa, io, &.{ v2_path, "--compare", v1_path }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, code);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "format: 2.0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "result: match\n") != null);
+}
+
+test "run lists an empty complete trace and optional extension events" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var empty_w = try format.Writer.init(gpa, .{});
+    defer empty_w.deinit();
+    const empty = try empty_w.finish();
+    defer gpa.free(empty);
+    const empty_path = try writeTrace(gpa, io, &tmp, "empty.echo", empty);
+    defer gpa.free(empty_path);
+
+    var opt_w = try format.Writer.init(gpa, .{});
+    defer opt_w.deinit();
+    try opt_w.append(.{ .class = .checkpoint, .tick = 0, .ordinal = 0, .payload = &.{0x01} });
+    try opt_w.append(.{
+        .class = @fromBackingInt(@intCast(0x42)),
+        .flags = format.event.flag_optional,
+        .tick = 0,
+        .ordinal = 1,
+        .payload = &.{0xff},
+    });
+    const with_optional = try opt_w.finish();
+    defer gpa.free(with_optional);
+    const opt_path = try writeTrace(gpa, io, &tmp, "optional.echo", with_optional);
+    defer gpa.free(opt_path);
+
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+
+    const c_empty = try run(gpa, io, &.{empty_path}, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_empty);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "no verified events\n") != null);
+
+    out_buf.clearRetainingCapacity();
+    const c_opt = try run(gpa, io, &.{opt_path}, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_opt);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "extension(0x42) optional ff\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "skipped_optional: 1") != null);
+}
