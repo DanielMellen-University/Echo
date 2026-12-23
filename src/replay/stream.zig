@@ -1,4 +1,4 @@
-//! Bounded event-driven verification of the seeded job-queue adapter.
+//! Bounded event-driven verification of supported replay adapters.
 const std = @import("std");
 const format = @import("../format.zig");
 const io_stream = format.stream;
@@ -123,13 +123,13 @@ const Matcher = struct {
         try self.pop(current.?);
     }
 
-    fn finish(self: *Matcher) !?Mismatch {
+    fn finish(self: *Matcher, keep_mismatch: bool) !?Mismatch {
         while (try self.peek()) |r| {
             if (r.event.tick != self.tick) break;
             self.mismatch = true;
             try self.pop(r);
         }
-        if (!self.mismatch) return null;
+        if (!self.mismatch or !keep_mismatch) return null;
         return .{
             .tick = self.tick,
             .expected_checkpoint = if (self.has_expected_checkpoint) try self.expected_bytes.toOwnedSlice(self.gpa) else null,
@@ -161,7 +161,7 @@ test "stream matcher keeps only first tick details and skips extensions" {
     matcher.start(0);
     const actual: jobqueue.Digest = @splat(0x42);
     try matcher.add(.checkpoint, 0, &actual);
-    const mismatch = (try matcher.finish()).?;
+    const mismatch = (try matcher.finish(true)).?;
     defer gpa.free(mismatch.expected_checkpoint.?);
     try std.testing.expectEqual(@as(u64, 0), mismatch.tick);
     try std.testing.expectEqual(@as(u64, 1), mismatch.expected_records);
@@ -228,13 +228,10 @@ pub fn verify(gpa: std.mem.Allocator, src: Source, prepared: Prepared, options: 
             next = try nextInput(&arrivals);
         }
         try sim.finishTick(&matcher);
-        const mismatch = try matcher.finish();
+        const mismatch = try matcher.finish(result.mismatch == null);
         result.records += matcher.actual_count;
         result.final_checkpoint = matcher.actual_digest;
-        if (mismatch) |m| {
-            result.mismatch = m;
-            break;
-        }
+        if (mismatch) |m| result.mismatch = m;
     }
     return result;
 }
