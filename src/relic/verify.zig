@@ -64,3 +64,26 @@ test "decode enforces Relic header and both ticks before accepting a fingerprint
     t.status = .incomplete;
     try std.testing.expectError(error.TraceNotComplete, validate(&t));
 }
+
+/// Only an explicitly selected, byte-matching local program may be run.
+/// A trace contains no executable, path, source, or command-line switches.
+pub fn requireSource(trace: *const format.Trace, source: []const u8) !input.Digest {
+    const expected = try validate(trace);
+    const actual = try input.fingerprint(source);
+    if (!std.mem.eql(u8, &expected, &actual)) return error.RelicSourceMismatch;
+    return actual;
+}
+
+test "replay refuses a different local source before running it" {
+    const gpa = std.testing.allocator;
+    const source = "print(42)";
+    const digest = try input.fingerprint(source);
+    var rec = try record.make(gpa, digest, .{ .exit_code = 0, .stdout = "42\n", .stderr = "" });
+    defer rec.deinit();
+    const data = try record.encode(gpa, rec, 1);
+    defer gpa.free(data);
+    var t = try format.read(gpa, data);
+    defer t.deinit(gpa);
+    _ = try requireSource(&t, source);
+    try std.testing.expectError(error.RelicSourceMismatch, requireSource(&t, "print(41)"));
+}
