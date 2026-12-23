@@ -183,3 +183,46 @@ test "observation payload and fastest body tie break" {
     };
     try std.testing.expectEqual(@as(usize, 0), fastest(&bodies));
 }
+
+pub const Setup = struct {
+    /// Bodies in index order. The caller owns the slice.
+    bodies: []Body,
+    /// Generator state after every body was drawn.
+    rng_state: u64,
+};
+
+/// Draws the bodies from SplitMix64 in index order. Positions are multiples
+/// of 1/256 in [-1000/256, 1000/256] and velocities multiples of 1/1024 in
+/// [-256/1024, 256/1024]. Every draw converts an integer below 2^11 by a
+/// power of two, which is exact in f64 on every platform.
+pub fn setup(gpa: std.mem.Allocator, seed: u64, bodies: u32) error{ OutOfMemory, NoBodies }!Setup {
+    if (bodies == 0) return error.NoBodies;
+    const out = try gpa.alloc(Body, bodies);
+    var rng = SplitMix64.init(seed);
+    for (out) |*b| {
+        b.* = .{
+            .x = @as(f64, @floatFromInt(@as(i64, rng.bounded(2001)) - 1000)) / 256.0,
+            .y = @as(f64, @floatFromInt(@as(i64, rng.bounded(2001)) - 1000)) / 256.0,
+            .vx = @as(f64, @floatFromInt(@as(i64, rng.bounded(513)) - 256)) / 1024.0,
+            .vy = @as(f64, @floatFromInt(@as(i64, rng.bounded(513)) - 256)) / 1024.0,
+        };
+    }
+    return .{ .bodies = out, .rng_state = rng.state };
+}
+
+test "setup draws exact binary fractions and is repeatable" {
+    const gpa = std.testing.allocator;
+    const a = try setup(gpa, 6, 8);
+    defer gpa.free(a.bodies);
+    const b = try setup(gpa, 6, 8);
+    defer gpa.free(b.bodies);
+    try std.testing.expectEqual(a.rng_state, b.rng_state);
+    for (a.bodies, b.bodies) |x, y| {
+        try std.testing.expectEqual(x, y);
+        try std.testing.expect(x.isFinite());
+        // Multiples of 1/256 and 1/1024 scale back to integers exactly.
+        try std.testing.expectEqual(@round(x.x * 256.0), x.x * 256.0);
+        try std.testing.expectEqual(@round(x.vx * 1024.0), x.vx * 1024.0);
+    }
+    try std.testing.expectError(error.NoBodies, setup(gpa, 6, 0));
+}
