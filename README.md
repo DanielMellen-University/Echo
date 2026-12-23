@@ -93,9 +93,29 @@ Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chun
 ./zig-out/bin/echo compare clean.echo compact.echo
 ```
 
+## Record and replay a Relic program
+
+Use a trusted Relic 1.0.53 executable; the build's source revision is pinned in [src/relic/PIN](src/relic/PIN). The runner works with single-file programs and their standard library imports. Make an example file named `example.relic`:
+
+```text
+use std/os
+let words = os.args()
+print(words[0], os.read_line())
+```
+
+Create a file named `input.txt` containing one line, then run:
+
+```sh
+echo record --demo relic --relic /absolute/path/to/relic --program example.relic --stdin input.txt --out run.echo -- hello
+echo replay run.echo --relic /absolute/path/to/relic --program example.relic --stdin input.txt -- hello
+echo compare run.echo run.echo
+```
+
+On Windows, pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains the source fingerprint, literal arguments, stdin, output, and exit code. It can contain private data; treat it accordingly. Echo runs your chosen program with your permissions, not in a security sandbox.
+
 ## Out of v1
 
-- A Relic runner, bytecode format, or sandbox.
+- A bytecode format or security sandbox.
 - Replaying arbitrary programs, OS calls, or thread schedules.
 - Live telemetry, network transport, hosted storage, and a viewer.
 
