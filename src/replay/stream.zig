@@ -3,6 +3,7 @@ const std = @import("std");
 const format = @import("../format.zig");
 const io_stream = format.stream;
 const jobqueue = @import("../jobqueue.zig");
+const orbit = @import("../orbit.zig");
 const Source = format.source.Source;
 
 pub const Prepared = struct {
@@ -175,6 +176,8 @@ pub const Options = struct {
     /// A simulation can accumulate live state independently of trace
     /// length. Keep the opt-in bounded replay predictable even then.
     max_waiting_jobs: usize = 256 * 1024,
+    max_bodies: usize = 256 * 1024,
+    max_impulses_at_tick: usize = 256 * 1024,
 };
 
 pub const Result = struct {
@@ -330,4 +333,101 @@ test "bounded replay reports explicit live job limit without collecting arrivals
     var bounded = try verify(gpa, mem.source(), prep, .{ .max_waiting_jobs = 6 });
     defer bounded.deinit(gpa);
     try std.testing.expect(bounded.mismatch == null);
+}
+
+/// Uses Orbit's existing integration unchanged. Only the current tick's
+/// impulses are collected, and both impulses and live bodies are capped.
+pub fn verifyOrbit(gpa: std.mem.Allocator, src: Source, prepared: Prepared, options: Options) !Result {
+    const trace = prepared.summary;
+    if (trace.status != .complete) return error.TraceNotComplete;
+    const h = trace.header orelse return error.TraceNotComplete;
+    if (h.schema_id != orbit.schema_id or h.schema_version != orbit.schema_version) return error.SchemaMismatch;
+
+    var impulse_body: io_stream.BodyReader = undefined;
+    var impulse_scanner = prepared.plan.scanner(gpa, impulse_body.init(src, prepared.plan));
+    defer impulse_scanner.deinit();
+    var inputs = io_stream.EventCursor{ .scanner = &impulse_scanner };
+    const first = (try inputs.next()) orelse return error.BadInput;
+    if (first.event.class != .input) return error.BadInput;
+    const shape = try orbit.SetupInput.decode(first.event.payload);
+    if (shape.ticks > std.math.maxInt(u32) or shape.bodies > options.max_bodies) return error.TooLarge;
+
+    const setup = try orbit.setup(gpa, h.seed, shape.bodies);
+    defer gpa.free(setup.bodies);
+    var sim = orbit.Sim.init(h.seed, setup.rng_state, setup.bodies);
+    var expected_body: io_stream.BodyReader = undefined;
+    var expected_scanner = prepared.plan.scanner(gpa, expected_body.init(src, prepared.plan));
+    defer expected_scanner.deinit();
+    var expected = io_stream.EventCursor{ .scanner = &expected_scanner };
+    var matcher = Matcher{ .gpa = gpa, .expected = &expected };
+    defer matcher.deinit();
+
+    var impulses: std.ArrayList(orbit.Impulse) = .empty;
+    defer impulses.deinit(gpa);
+    var next = try inputs.next();
+    var result = Result{};
+    errdefer result.deinit(gpa);
+    var tick: u64 = 0;
+    while (tick < shape.ticks) : (tick += 1) {
+        matcher.start(tick);
+        if (tick == 0) try matcher.add(.input, 0, &shape.encode());
+        impulses.clearRetainingCapacity();
+        while (next) |item| {
+            if (item.event.tick != tick) break;
+            if (item.event.class == .input) {
+                if (impulses.items.len == options.max_impulses_at_tick) return error.TooLarge;
+                try impulses.append(gpa, try orbit.Impulse.decode(item.event.payload, tick));
+            }
+            next = try inputs.next();
+        }
+        try sim.step(impulses.items, &matcher);
+        if (try matcher.finish(result.mismatch == null)) |m| result.mismatch = m;
+        result.records += matcher.actual_count;
+        result.final_checkpoint = matcher.actual_digest;
+    }
+    if (result.mismatch == null) {
+        if (try matcher.peek()) |leftover| {
+            matcher.start(leftover.event.tick);
+            result.mismatch = try matcher.finish(true);
+        }
+    }
+    return result;
+}
+
+test "Orbit stream replay matches both containers and detects a recorded difference" {
+    const gpa = std.testing.allocator;
+    var rec = try orbit.record(gpa, .{ .seed = 41, .ticks = 30, .bodies = 5 });
+    defer rec.deinit();
+    for ([_]u16{ 1, 2 }) |major| {
+        const data = try orbit.encode(gpa, rec, 41, major);
+        defer gpa.free(data);
+        const mem = format.source.Memory{ .data = data, .max_read = 17 };
+        var result = try verifyOrbit(gpa, mem.source(), try prepare(gpa, mem.source()), .{});
+        defer result.deinit(gpa);
+        try std.testing.expect(result.mismatch == null);
+        try std.testing.expectEqual(rec.items().len, result.records);
+    }
+
+    // Re-encode a synthetic altered observation with valid record framing.
+    var modified = @import("recording.zig").Recording.init(gpa);
+    defer modified.deinit();
+    for (rec.items()) |r| {
+        var copy = r;
+        if (r.tick == 14 and r.class == .observation) copy.payload = "changed observation";
+        try modified.addRecord(copy);
+    }
+    const data = try orbit.encode(gpa, modified, 41, 2);
+    defer gpa.free(data);
+    const mem = format.source.Memory{ .data = data };
+    var actual = try verifyOrbit(gpa, mem.source(), try prepare(gpa, mem.source()), .{});
+    defer actual.deinit(gpa);
+    var trace = try format.read(gpa, data);
+    defer trace.deinit(gpa);
+    var legacy = try orbit.verify(gpa, &trace);
+    defer legacy.deinit();
+    const a = actual.mismatch.?;
+    const b = legacy.mismatch().?;
+    try std.testing.expectEqual(b.tick, a.tick);
+    try std.testing.expectEqualSlices(u8, b.expectedCheckpoint().?, a.expected_checkpoint.?);
+    try std.testing.expectEqualSlices(u8, b.actualCheckpoint().?, &a.actual_checkpoint.?);
 }
