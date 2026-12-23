@@ -11,6 +11,8 @@ All notable changes to Echo are listed here.
 
 - Relic producer for recording and replaying trusted single-file programs against pinned Relic 1.0.53, with byte-matching source and explicit arguments and stdin on replay.
 
+- Bounded deterministic reader tests cover both trace formats, and v2 footer recovery reuses hash state instead of repeating work.
+
 ## 1.0.0
 
 First stable release. Echo records seeded job queue runs as binary traces, inspects and classifies trace files, replays traces on a virtual clock, and reports the first tick where two runs diverge.

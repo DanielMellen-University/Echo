@@ -291,7 +291,7 @@ The header has the format 1.0 layout, with these fields changed:
 | 10 | 2 | flags | bit 0 set, the format 2.0 container flag |
 | 26 | 2 | compression | 1, raw deflate |
 
-A file is read as format 2.0 when its header has major version 2 and flag bit 0 set, or when a footer with a matching digest is found. The second rule matters because a flipped bit can turn the version or flag fields into something else, and the digest still identifies the file. A file with major version 2 and flag bit 0 clear is not a format 2.0 trace, so fixtures/unsupported-major.echo stays corrupt (unsupported_major).
+A file is read as format 2.0 when its header has major version 2 and flag bit 0 set, or when a footer with a matching digest is found. The second rule matters because a flipped bit can turn the version or flag fields into something else, and the digest still identifies the file. The reader checks the end first and then checks earlier positions in one forward pass with incremental hashing, keeping the latest verified footer. The scan's work grows linearly with the file length. A file with major version 2 and flag bit 0 clear is not a format 2.0 trace, so fixtures/unsupported-major.echo stays corrupt (unsupported_major).
 
 ### Compression
 

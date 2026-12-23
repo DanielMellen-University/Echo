@@ -83,6 +83,10 @@ python3 tools/gen_fixtures.py
 git diff --exit-code fixtures
 ```
 
+The bounded reader corpus also runs in Linux and Windows CI. Use
+`zig build fuzz-traces --summary all` locally; see the [corpus guide](fixtures/fuzz/README.md)
+for the seed, limits, and failure diagnostics.
+
 ## Trace formats
 
 Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chunk stream with deflate and ends with a SHA-256 digest of the whole file, so any single bit change in the file is reported as corrupt. `record` writes format 1.0 unless `--format 2` is given, and `inspect` shows the format version, compression, and digest of a trace. Format 1.0 traces recorded by earlier versions stay readable. See the Format 2.0 section of [DESIGN.md](DESIGN.md).
