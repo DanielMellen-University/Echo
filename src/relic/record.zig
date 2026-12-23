@@ -4,6 +4,8 @@ const std = @import("std");
 const input = @import("input.zig");
 const observation = @import("observation.zig");
 const replay = @import("../replay.zig");
+const format = @import("../format.zig");
+const schema = @import("schema.zig");
 
 /// Canonical state is domain separated and binds the input and result bytes.
 pub fn checkpoint(source: input.Digest, payload: []const u8) input.Digest {
@@ -46,4 +48,36 @@ test "Relic recorder puts a program identity before its result" {
     try std.testing.expectEqual(@as(u32, 1), ev[2].ordinal);
     const different = checkpoint(source, "different");
     try std.testing.expect(!std.mem.eql(u8, &expected, &different));
+}
+
+/// Write the same events to either supported Echo container version.
+pub fn encode(gpa: std.mem.Allocator, rec: replay.Recording, major: u16) ![]u8 {
+    if (major != 1 and major != 2) return error.UnsupportedMajor;
+    var writer = try format.Writer.init(gpa, .{ .header = schema.header });
+    defer writer.deinit();
+    for (rec.items()) |r| {
+        try writer.append(.{ .class = r.class, .tick = r.tick, .ordinal = r.ordinal, .payload = r.payload });
+    }
+    const v1 = try writer.finish();
+    if (major == 1) return v1;
+    defer gpa.free(v1);
+    return format.container.encodeV2(gpa, v1);
+}
+
+test "Relic records survive either container without changing their payloads" {
+    const gpa = std.testing.allocator;
+    var rec = try make(gpa, try input.fingerprint("print(42)"), .{ .exit_code = 0, .stdout = "42\n", .stderr = "" });
+    defer rec.deinit();
+    for ([_]u16{ 1, 2 }) |major| {
+        const data = try encode(gpa, rec, major);
+        defer gpa.free(data);
+        var t = try format.read(gpa, data);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(format.Status.complete, t.status);
+        try std.testing.expect(schema.matches(t.header.?));
+        var records = try replay.run.fromTrace(gpa, &t);
+        defer records.deinit();
+        try std.testing.expect(replay.firstMismatch(rec.items(), records.items()) == null);
+    }
+    try std.testing.expectError(error.UnsupportedMajor, encode(gpa, rec, 9));
 }
