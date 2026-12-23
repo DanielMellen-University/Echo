@@ -410,3 +410,24 @@ fn replaceSpan(bytes: []u8, rng: *echo.SplitMix64) []const u8 {
 test "seeded repeated-byte replacement exercises empty and saturated fields" {
     try runMutationMatrix(.replace_span);
 }
+
+test "v1 and v2 give the same event offsets and optional records on every complete seed" {
+    const ally = std.testing.allocator;
+    for (seeds) |seed| {
+        if (seed.status != .complete) continue;
+        errdefer std.debug.print("container parity: {s}\n", .{seed.path});
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        const encoded = try format.container.encodeV2(ally, bytes);
+        defer ally.free(encoded);
+        var logical = try format.read(ally, bytes);
+        defer logical.deinit(ally);
+        var packed_trace = try format.read(ally, encoded);
+        defer packed_trace.deinit(ally);
+
+        try std.testing.expectEqualDeep(logical.tally, packed_trace.tally);
+        try std.testing.expectEqualDeep(logical.terminal, packed_trace.terminal);
+        try std.testing.expectEqualDeep(logical.chunks.items, packed_trace.chunks.items);
+        try std.testing.expectEqualDeep(logical.events.items, packed_trace.events.items);
+    }
+}
