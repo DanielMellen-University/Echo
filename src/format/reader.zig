@@ -141,7 +141,7 @@ pub const Trace = struct {
         self.* = undefined;
     }
 
-    fn stop(self: *Trace, status: Status, reason: Reason, offset: usize) error{Stop} {
+    pub fn stop(self: *Trace, status: Status, reason: Reason, offset: usize) error{Stop} {
         self.status = status;
         self.reason = reason;
         self.first_bad_offset = offset;
@@ -204,19 +204,12 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         if (off == data.len) return t.stop(.incomplete, .missing_terminal, off);
         if (data.len - off < layout.chunk_header_len) return t.stop(.incomplete, .unverified_tail, off);
         const header_bytes = data[off..][0..layout.chunk_header_len];
-        const h = chunk.ChunkHeader.decode(header_bytes) catch return t.stop(.incomplete, .unverified_tail, off);
-        if (h.payload_len > layout.max_chunk_payload) return t.stop(.corrupt, .chunk_too_large, off);
+        const h = try checkChunkHeader(t, off, header_bytes);
         if (data.len - off < layout.chunk_overhead + @as(usize, h.payload_len)) return t.stop(.incomplete, .unverified_tail, off);
         const payload_start = off + layout.chunk_header_len;
         const payload_end = payload_start + h.payload_len;
         const payload = data[payload_start..payload_end];
-        // A missing end marker means the length or the tail cannot be trusted,
-        // so it is checked before the CRC. Only a chunk with its end marker in
-        // place can be called corrupt by its checksum.
-        if (!std.mem.eql(u8, data[payload_end + 4 ..][0..4], layout.end_marker)) return t.stop(.incomplete, .unverified_tail, off);
-        const crc = bytes.readU32(data, payload_end);
-        if (crc != chunk.checksum(header_bytes, payload)) return t.stop(.corrupt, .bad_checksum, off);
-        if (h.sequence != t.chunks.items.len) return t.stop(.corrupt, .sequence_mismatch, off);
+        const crc = try checkChunkTrailer(t, off, h, header_bytes, payload, data[payload_end..][0..layout.chunk_trailer_len], t.chunks.items.len);
 
         var term: ?Terminal = null;
         switch (h.chunk_type) {
@@ -244,6 +237,23 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         }
         off = next;
     }
+}
+
+/// Checks chunk magic and length before any payload allocation.
+pub fn checkChunkHeader(t: *Trace, offset: usize, raw: *const [layout.chunk_header_len]u8) error{Stop}!chunk.ChunkHeader {
+    const h = chunk.ChunkHeader.decode(raw) catch return t.stop(.incomplete, .unverified_tail, offset);
+    if (h.payload_len > layout.max_chunk_payload) return t.stop(.corrupt, .chunk_too_large, offset);
+    return h;
+}
+
+/// Checks the end marker before CRC and sequence. An untrustworthy tail
+/// is incomplete even when its checksum bytes also disagree.
+pub fn checkChunkTrailer(t: *Trace, offset: usize, h: chunk.ChunkHeader, header_raw: *const [layout.chunk_header_len]u8, payload: []const u8, trailer: []const u8, sequence: usize) error{Stop}!u32 {
+    if (!std.mem.eql(u8, trailer[4..8], layout.end_marker)) return t.stop(.incomplete, .unverified_tail, offset);
+    const crc = bytes.readU32(trailer, 0);
+    if (crc != chunk.checksum(header_raw, payload)) return t.stop(.corrupt, .bad_checksum, offset);
+    if (h.sequence != sequence) return t.stop(.corrupt, .sequence_mismatch, offset);
+    return crc;
 }
 
 /// Decodes the events of one event chunk into t.events. On failure the
