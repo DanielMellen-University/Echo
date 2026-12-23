@@ -97,3 +97,44 @@ test "canonical bits keep subnormals, infinities, and ordinary values exact" {
     try std.testing.expect(!isCanonicalBits32(sign32));
     try std.testing.expect(!isCanonicalBits32(0xffc00000));
 }
+
+pub const DecodeError = error{
+    /// The bytes are a NaN other than the canonical quiet NaN, or -0.0.
+    NonCanonical,
+};
+
+/// Encodes a value as 8 canonical little endian bytes.
+pub fn encode64(v: f64) [8]u8 {
+    var b: [8]u8 = undefined;
+    std.mem.writeInt(u64, &b, canonicalBits64(v), .little);
+    return b;
+}
+
+/// Decodes 8 canonical little endian bytes. Non-canonical bytes are an
+/// error, so a payload that was not written canonically is never silently
+/// accepted as a different value.
+pub fn decode64(b: *const [8]u8) DecodeError!f64 {
+    const bits = std.mem.readInt(u64, b, .little);
+    if (!isCanonicalBits64(bits)) return error.NonCanonical;
+    return @bitCast(bits);
+}
+
+test "encode64 is little endian and decode64 round trips" {
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0, 0, 0xf0, 0x3f }, &encode64(1.0));
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0, 0, 0xf8, 0x7f }, &encode64(std.math.nan(f64)));
+    try std.testing.expectEqualSlices(u8, &@as([8]u8, @splat(0)), &encode64(-0.0));
+    const values = [_]f64{ 0.0, 1.5, -2.25, std.math.inf(f64), -std.math.inf(f64), 1e300, -1e-300 };
+    for (values) |v| try std.testing.expectEqual(v, try decode64(&encode64(v)));
+    const nan = try decode64(&encode64(std.math.nan(f64)));
+    try std.testing.expect(std.math.isNan(nan));
+    const sub: f64 = @bitCast(@as(u64, 1));
+    try std.testing.expectEqual(sub, try decode64(&encode64(sub)));
+}
+
+test "decode64 rejects non-canonical bytes" {
+    var b: [8]u8 = undefined;
+    for ([_]u64{ sign64, 0x7ff8000000000001, 0xfff8000000000000, 0x7ff0000000000001 }) |bits| {
+        std.mem.writeInt(u64, &b, bits, .little);
+        try std.testing.expectError(error.NonCanonical, decode64(&b));
+    }
+}
