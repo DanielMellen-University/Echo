@@ -154,3 +154,52 @@ test "streaming chunks have exactly the same outcomes and offsets at each v1 cut
         try std.testing.expectEqual(legacy.chunks.items.len, scanner.chunk_count);
     }
 }
+
+/// Pulls verified events across chunk boundaries. Returned payloads borrow
+/// a single chunk buffer, so the next call can invalidate the prior result.
+pub const EventCursor = struct {
+    scanner: *Scanner,
+    current: ?reader.ChunkInfo = null,
+    events: event.Iterator = .init(""),
+
+    pub fn next(self: *EventCursor) Scanner.Error!?reader.TraceEvent {
+        while (true) {
+            if (self.current) |c| {
+                const pos = self.events.pos;
+                if (self.events.next() catch unreachable) |item| {
+                    return .{ .event = item.event, .chunk = c.sequence, .offset = c.offset + layout.chunk_header_len + pos };
+                }
+            }
+            const verified = try self.scanner.nextChunk() orelse return null;
+            if (verified.info.chunk_type == .terminal) return null;
+            self.current = verified.info;
+            self.events = .init(verified.payload);
+        }
+    }
+};
+
+test "event cursor preserves a tick spanning multiple chunks" {
+    const gpa = std.testing.allocator;
+    var w = try @import("writer.zig").Writer.init(gpa, .{});
+    defer w.deinit();
+    try w.append(.{ .class = .input, .tick = 0, .ordinal = 0, .payload = "first" });
+    try w.endChunk();
+    try w.append(.{ .class = .checkpoint, .tick = 0, .ordinal = 1, .payload = "second" });
+    const data = try w.finish();
+    defer gpa.free(data);
+    var legacy = try reader.read(gpa, data);
+    defer legacy.deinit(gpa);
+    const prefix = headerV1(data[0..layout.file_header_len], data.len);
+    var input: std.Io.Reader = .fixed(data[prefix.header_len..]);
+    var scanner = Scanner.init(gpa, &input, prefix, data.len, data.len);
+    defer scanner.deinit();
+    var cursor = EventCursor{ .scanner = &scanner };
+    for (legacy.events.items) |want| {
+        const got = (try cursor.next()).?;
+        try std.testing.expectEqual(want.offset, got.offset);
+        try std.testing.expectEqual(want.chunk, got.chunk);
+        try std.testing.expectEqualDeep(want.event, got.event);
+    }
+    try std.testing.expect((try cursor.next()) == null);
+    try std.testing.expectEqual(reader.Status.complete, scanner.trace.status);
+}
