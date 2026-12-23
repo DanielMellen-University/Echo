@@ -30,8 +30,8 @@ pub const Key = enum {
 /// decoder flushes it.
 pub fn fromByte(byte: u8) Key {
     return switch (byte) {
-        'j' => .down,
-        'k' => .up,
+        'j', 0x0e => .down, // j or Ctrl-N
+        'k', 0x10 => .up, // k or Ctrl-P
         ' ' => .page_down,
         'b' => .page_up,
         0x04 => .half_down, // Ctrl-D
@@ -51,8 +51,8 @@ pub fn fromByte(byte: u8) Key {
 
 /// Help text for the keys, shared by the help frame and the docs tests.
 pub const help_lines = [_][]const u8{
-    "j, Down        next event",
-    "k, Up          previous event",
+    "j, Down, Ctrl-N next event",
+    "k, Up, Ctrl-P  previous event",
     "Space, PgDn    page down",
     "b, PgUp        page up",
     "Ctrl-D, Ctrl-U half page down or up",
@@ -88,6 +88,8 @@ test "plain bytes map to navigation keys" {
     try std.testing.expectEqual(Key.quit, fromByte('q'));
     try std.testing.expectEqual(Key.quit, fromByte(0x03));
     try std.testing.expectEqual(Key.escape, fromByte(0x1b));
+    try std.testing.expectEqual(Key.down, fromByte(0x0e));
+    try std.testing.expectEqual(Key.up, fromByte(0x10));
     try std.testing.expectEqual(Key.unknown, fromByte('x'));
     try std.testing.expectEqual(Key.unknown, fromByte(0));
 }
