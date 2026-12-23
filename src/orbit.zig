@@ -82,3 +82,60 @@ test "setup input payload round trips and rejects bad payloads" {
     const zero = SetupInput{ .bodies = 0, .ticks = 12 };
     try std.testing.expectError(error.BadInput, SetupInput.decode(&zero.encode()));
 }
+
+pub const impulse_payload_len = 24;
+
+/// An impulse adds dvx, dvy to one body's velocity at its tick.
+pub const Impulse = struct {
+    body: u32,
+    dvx: f64,
+    dvy: f64,
+    tick: u64,
+
+    pub fn encode(self: Impulse) [impulse_payload_len]u8 {
+        var b: [impulse_payload_len]u8 = @splat(0);
+        b[0] = input_impulse;
+        std.mem.writeInt(u32, b[4..8], self.body, .little);
+        float.write64(&b, 8, self.dvx);
+        float.write64(&b, 16, self.dvy);
+        return b;
+    }
+
+    /// Decodes an impulse payload recorded at tick. The floats must be
+    /// canonical and finite: a NaN or infinite impulse is a malformed
+    /// input, not a divergence.
+    pub fn decode(b: []const u8, tick: u64) error{BadInput}!Impulse {
+        if (b.len != impulse_payload_len or b[0] != input_impulse) return error.BadInput;
+        const dvx = float.read64(b, 8) catch return error.BadInput;
+        const dvy = float.read64(b, 16) catch return error.BadInput;
+        if (!float.isFinite64(dvx) or !float.isFinite64(dvy)) return error.BadInput;
+        return .{
+            .body = std.mem.readInt(u32, b[4..8], .little),
+            .dvx = dvx,
+            .dvy = dvy,
+            .tick = tick,
+        };
+    }
+};
+
+test "impulse payload carries canonical floats" {
+    const im = Impulse{ .body = 3, .dvx = 0.5, .dvy = -0.25, .tick = 4 };
+    const p = im.encode();
+    try std.testing.expectEqual(im, try Impulse.decode(&p, 4));
+    try std.testing.expectEqualSlices(u8, &float.encode64(0.5), p[8..16]);
+    // A -0.0 impulse is recorded as +0.0.
+    const neg = Impulse{ .body = 0, .dvx = -0.0, .dvy = 0.0, .tick = 0 };
+    try std.testing.expectEqualSlices(u8, &@as([8]u8, @splat(0)), neg.encode()[8..16]);
+}
+
+test "impulse decode rejects non-canonical and non-finite floats" {
+    var p = (Impulse{ .body = 0, .dvx = 1.0, .dvy = 0.0, .tick = 0 }).encode();
+    std.mem.writeInt(u64, p[8..16], 0x8000000000000000, .little); // -0.0 bytes
+    try std.testing.expectError(error.BadInput, Impulse.decode(&p, 0));
+    std.mem.writeInt(u64, p[8..16], float.canonical_nan64, .little);
+    try std.testing.expectError(error.BadInput, Impulse.decode(&p, 0));
+    float.write64(&p, 8, std.math.inf(f64));
+    try std.testing.expectError(error.BadInput, Impulse.decode(&p, 0));
+    p[0] = input_setup;
+    try std.testing.expectError(error.BadInput, Impulse.decode(&p, 0));
+}
