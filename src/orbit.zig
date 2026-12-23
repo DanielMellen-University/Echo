@@ -139,3 +139,47 @@ test "impulse decode rejects non-canonical and non-finite floats" {
     p[0] = input_setup;
     try std.testing.expectError(error.BadInput, Impulse.decode(&p, 0));
 }
+
+pub const observation_payload_len = 16;
+/// Observation kind byte of the fastest-body report.
+pub const observation_fastest: u8 = 1;
+
+/// Each tick reports the fastest body and its squared speed, so observation
+/// bytes carry floats too and a divergence shows in observations as well as
+/// in the checkpoint digest.
+pub const Observation = struct {
+    body: u32,
+    speed2: f64,
+
+    pub fn encode(self: Observation) [observation_payload_len]u8 {
+        var b: [observation_payload_len]u8 = @splat(0);
+        b[0] = observation_fastest;
+        std.mem.writeInt(u32, b[4..8], self.body, .little);
+        float.write64(&b, 8, self.speed2);
+        return b;
+    }
+};
+
+/// Index of the fastest body. Ties go to the lowest index, never to hash or
+/// completion order.
+pub fn fastest(bodies: []const Body) usize {
+    var best: usize = 0;
+    for (bodies, 0..) |b, i| {
+        if (b.speed2() > bodies[best].speed2()) best = i;
+    }
+    return best;
+}
+
+test "observation payload and fastest body tie break" {
+    const obs = Observation{ .body = 2, .speed2 = 0.25 };
+    const p = obs.encode();
+    try std.testing.expectEqual(@as(u8, 1), p[0]);
+    try std.testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, p[4..8], .little));
+    try std.testing.expectEqual(@as(f64, 0.25), try float.read64(&p, 8));
+    const bodies = [_]Body{
+        .{ .x = 0, .y = 0, .vx = 1, .vy = 0 },
+        .{ .x = 0, .y = 0, .vx = 0, .vy = -1 },
+        .{ .x = 0, .y = 0, .vx = 0.5, .vy = 0 },
+    };
+    try std.testing.expectEqual(@as(usize, 0), fastest(&bodies));
+}
