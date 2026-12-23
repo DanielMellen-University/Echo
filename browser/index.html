@@ -15,6 +15,30 @@
   </header>
   <main>
     <p id="boot" role="status">Starting the offline trace reader…</p>
+    <div class="trace-grid">
+    <section class="trace-panel" id="left-panel" aria-labelledby="left-title">
+      <h2 id="left-title">Baseline</h2>
+      <div class="picker">
+        <label for="left-file">Choose baseline trace</label>
+        <input id="left-file" type="file" accept=".echo,application/octet-stream" disabled>
+        <button id="left-clear" type="button" disabled>Clear</button>
+      </div>
+      <p class="filename" id="left-name"></p>
+      <p id="left-status" class="file-status" role="status">No trace selected.</p>
+      <dl id="left-summary" class="trace-summary"></dl>
+    </section>
+    <section class="trace-panel" id="right-panel" aria-labelledby="right-title">
+      <h2 id="right-title">Comparison</h2>
+      <div class="picker">
+        <label for="right-file">Choose comparison trace</label>
+        <input id="right-file" type="file" accept=".echo,application/octet-stream" disabled>
+        <button id="right-clear" type="button" disabled>Clear</button>
+      </div>
+      <p class="filename" id="right-name"></p>
+      <p id="right-status" class="file-status" role="status">No trace selected.</p>
+      <dl id="right-summary" class="trace-summary"></dl>
+    </section>
+    </div>
   </main>
   <script id="echo-wasm" type="application/octet-stream">@@WASM@@</script>
   <script id="echo-worker" type="application/x-echo-worker">@@WORKER@@</script>
