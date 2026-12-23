@@ -189,12 +189,7 @@ pub fn read(gpa: Allocator, data: []const u8) Allocator.Error!Trace {
 }
 
 fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!void {
-    const decoded = FileHeader.decode(data) catch |e| return switch (e) {
-        error.ShortFileHeader => t.stop(.corrupt, .short_file_header, 0),
-        error.BadMagic => t.stop(.corrupt, .bad_magic, 0),
-        error.UnsupportedMajor => t.stop(.corrupt, .unsupported_major, 4),
-        error.BadHeaderLength => t.stop(.corrupt, .short_file_header, 8),
-    };
+    const decoded = try decodeHeader(t, data, data.len);
     t.header = decoded.header;
     t.header_len = decoded.len;
 
@@ -237,6 +232,16 @@ fn scan(gpa: Allocator, data: []const u8, t: *Trace) error{ OutOfMemory, Stop }!
         }
         off = next;
     }
+}
+
+/// Preserve the in-memory reader's header error order for ranged input.
+pub fn decodeHeader(t: *Trace, prefix: []const u8, len: usize) error{Stop}!FileHeader.Decoded {
+    return FileHeader.decodePrefix(prefix, len) catch |e| return switch (e) {
+        error.ShortFileHeader => t.stop(.corrupt, .short_file_header, 0),
+        error.BadMagic => t.stop(.corrupt, .bad_magic, 0),
+        error.UnsupportedMajor => t.stop(.corrupt, .unsupported_major, 4),
+        error.BadHeaderLength => t.stop(.corrupt, .short_file_header, 8),
+    };
 }
 
 /// Checks chunk magic and length before any payload allocation.
