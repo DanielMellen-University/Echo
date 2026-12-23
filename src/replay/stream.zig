@@ -5,6 +5,7 @@ const io_stream = format.stream;
 const jobqueue = @import("../jobqueue.zig");
 const orbit = @import("../orbit.zig");
 const Source = format.source.Source;
+const transcript = @import("transcript.zig");
 
 pub const Prepared = struct {
     plan: io_stream.Plan,
@@ -69,6 +70,7 @@ const Matcher = struct {
     tick: u64 = 0,
     expected_count: u64 = 0,
     actual_count: u64 = 0,
+    emitter: ?Emitter = null,
     mismatch: bool = false,
 
     pub fn deinit(self: *Matcher) void {
@@ -110,6 +112,11 @@ const Matcher = struct {
         std.debug.assert(tick == self.tick);
         const ordinal = std.math.cast(u32, self.actual_count) orelse return error.TooLarge;
         self.actual_count += 1;
+        if (self.emitter) |emitter| {
+            if (emitter.tick == null or emitter.tick.? == tick) {
+                try transcript.writeLine(emitter.writer, .{ .class = class, .tick = tick, .ordinal = ordinal, .payload = payload }, emitter.indent);
+            }
+        }
         if (class == .checkpoint) {
             std.debug.assert(payload.len == @sizeOf(jobqueue.Digest));
             self.actual_digest = payload[0..@sizeOf(jobqueue.Digest)].*;
@@ -171,8 +178,15 @@ test "stream matcher keeps only first tick details and skips extensions" {
     try std.testing.expectEqual(actual, mismatch.actual_checkpoint.?);
 }
 
+pub const Emitter = struct {
+    writer: *std.Io.Writer,
+    tick: ?u64 = null,
+    indent: []const u8 = "",
+};
+
 pub const Options = struct {
     reverse_tie_at: ?u64 = null,
+    emitter: ?Emitter = null,
     /// A simulation can accumulate live state independently of trace
     /// length. Keep the opt-in bounded replay predictable even then.
     max_waiting_jobs: usize = 256 * 1024,
@@ -214,7 +228,7 @@ pub fn verify(gpa: std.mem.Allocator, src: Source, prepared: Prepared, options: 
     var expected_scanner = prepared.plan.scanner(gpa, expected_body.init(src, prepared.plan));
     defer expected_scanner.deinit();
     var expected = io_stream.EventCursor{ .scanner = &expected_scanner };
-    var matcher = Matcher{ .gpa = gpa, .expected = &expected };
+    var matcher = Matcher{ .gpa = gpa, .expected = &expected, .emitter = options.emitter };
     defer matcher.deinit();
     var sim = jobqueue.Sim.init(h.seed, try jobqueue.setupState(h.seed, ticks, count), options.reverse_tie_at);
     defer sim.deinit(gpa);
@@ -359,7 +373,7 @@ pub fn verifyOrbit(gpa: std.mem.Allocator, src: Source, prepared: Prepared, opti
     var expected_scanner = prepared.plan.scanner(gpa, expected_body.init(src, prepared.plan));
     defer expected_scanner.deinit();
     var expected = io_stream.EventCursor{ .scanner = &expected_scanner };
-    var matcher = Matcher{ .gpa = gpa, .expected = &expected };
+    var matcher = Matcher{ .gpa = gpa, .expected = &expected, .emitter = options.emitter };
     defer matcher.deinit();
 
     var impulses: std.ArrayList(orbit.Impulse) = .empty;
@@ -516,4 +530,36 @@ test "streaming Relic retains only three bounded records and preserves invocatio
         try std.testing.expectError(error.RelicSourceMismatch, relic_verify.requireInvocation(b, &records.trace, "changed", inv));
         try std.testing.expectError(error.RelicInvocationMismatch, relic_verify.requireInvocation(b, &records.trace, program, .{}));
     }
+}
+
+/// Replays either built-in simulation; no subprocess adapter is dispatched here.
+pub fn verifyBuiltin(gpa: std.mem.Allocator, src: Source, prepared: Prepared, options: Options) !Result {
+    const h = prepared.summary.header orelse return error.TraceNotComplete;
+    return if (h.schema_id == orbit.schema_id)
+        verifyOrbit(gpa, src, prepared, options)
+    else
+        verify(gpa, src, prepared, options);
+}
+
+test "generated stream transcript matches the canonical replay bytes" {
+    const gpa = std.testing.allocator;
+    const baseline = @import("run.zig");
+    var recorded = try baseline.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer recorded.deinit();
+    const data = try baseline.encodeVersion(gpa, recorded, 6, 2);
+    defer gpa.free(data);
+    var legacy_trace = try format.read(gpa, data);
+    defer legacy_trace.deinit(gpa);
+    var legacy = try baseline.verify(gpa, &legacy_trace, .{ .reverse_tie_at = 6 });
+    defer legacy.deinit();
+    const expected = try transcript.render(gpa, legacy.replayed.items());
+    defer gpa.free(expected);
+    const mem = format.source.Memory{ .data = data };
+    const prep = try prepare(gpa, mem.source());
+    var actual: std.Io.Writer.Allocating = .init(gpa);
+    defer actual.deinit();
+    var result = try verifyBuiltin(gpa, mem.source(), prep, .{ .reverse_tie_at = 6, .emitter = .{ .writer = &actual.writer } });
+    defer result.deinit(gpa);
+    try std.testing.expectEqual(@as(u64, 6), result.mismatch.?.tick);
+    try std.testing.expectEqualStrings(expected, actual.written());
 }
