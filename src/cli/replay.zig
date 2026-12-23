@@ -393,3 +393,43 @@ test "stream Orbit CLI preserves first mismatch output in both containers" {
         try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "first_mismatch_tick: 6\n") != null);
     }
 }
+
+test "Relic streaming rejects invocation mismatch before any external execution" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const input = @import("../relic/input.zig");
+    const recorder = @import("../relic/record.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const trace_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/stream-relic.echo", .{tmp.sub_path});
+    defer gpa.free(trace_path);
+    const source_path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/local.relic", .{tmp.sub_path});
+    defer gpa.free(source_path);
+    const original = "only synthetic source bytes";
+    const inv = input.Invocation{ .args = &.{"one"} };
+    var rec = try recorder.makeInvocation(gpa, try input.fingerprint(original), inv, .{
+        .exit_code = 7,
+        .stdout = "synthetic",
+        .stderr = "",
+    });
+    defer rec.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var errout: std.Io.Writer.Allocating = .init(gpa);
+    defer errout.deinit();
+    for ([_]u16{ 1, 2 }) |major| {
+        const raw = try recorder.encode(gpa, rec, major);
+        defer gpa.free(raw);
+        try fs.writeAll(io, trace_path, raw);
+        try fs.writeAll(io, source_path, "different synthetic source");
+        errout.clearRetainingCapacity();
+        const bad_source = [_][]const u8{ trace_path, "--stream", "--relic", "would-not-run", "--program", source_path, "--", "one" };
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &bad_source, &out.writer, &errout.writer));
+        try std.testing.expect(std.mem.indexOf(u8, errout.written(), "source does not match") != null);
+        try fs.writeAll(io, source_path, original);
+        errout.clearRetainingCapacity();
+        const bad_args = [_][]const u8{ trace_path, "--stream", "--relic", "would-not-run", "--program", source_path, "--", "changed" };
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &bad_args, &out.writer, &errout.writer));
+        try std.testing.expect(std.mem.indexOf(u8, errout.written(), "arguments or stdin do not match") != null);
+    }
+}
