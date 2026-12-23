@@ -14,6 +14,15 @@ pub const format = @import("format.zig");
 pub const jobqueue = @import("jobqueue.zig");
 pub const orbit = @import("orbit.zig");
 pub const replay = @import("replay.zig");
+pub const relic_schema = @import("relic/schema.zig");
+pub const relic_input = @import("relic/input.zig");
+pub const relic_observation = @import("relic/observation.zig");
+pub const relic_record = @import("relic/record.zig");
+pub const relic_verify = @import("relic/verify.zig");
+pub const relic_pin = @import("relic/pin.zig");
+pub const relic_process = @import("relic/process.zig");
+pub const relic_host = @import("relic/host.zig");
+pub const relic_snapshot = @import("relic/snapshot.zig");
 pub const cli = @import("cli.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
 

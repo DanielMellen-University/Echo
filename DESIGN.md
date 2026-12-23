@@ -346,3 +346,21 @@ The orbit demo is producer 2, schema 2. Bodies are drawn from SplitMix64 in inde
 - Checkpoint payload: 32 byte SHA-256 digest of the canonical state: domain tag `echo.orbit.state.v1` followed by a zero byte, seed u64, SplitMix64 state after setup u64, virtual clock u64, body count u32, reserved u32, then per body in index order x, y, vx, vy as canonical f64.
 
 `echo record --demo orbit` records the orbit demo (`--jobs` is the body count, and `--reverse-tie-at` reverses the impulse at that tick for a controlled divergence). `echo replay` and `echo compare` handle orbit traces like job queue traces.
+
+## Relic producer (schema 3.1)
+
+Echo runs the C++ Relic VM with a caller-selected absolute executable and a local source file. The supported Relic version and immutable CI checkout are listed in [src/relic/PIN](src/relic/PIN). The executable must report that exact release version. A version check is not executable authentication, so select a trusted build.
+
+Relic uses producer ID 3, producer version 1, schema ID 3, schema version 1, a zero seed, and the default tick unit. Format 1.0 and 2.0 wrap the same event payloads. The required events are:
+
+| Tick | Ordinal | Class | Payload |
+| --- | --- | --- | --- |
+| 0 | 0 | Input | 32-byte SHA-256 fingerprint of the exact program source; argument count u16; each argument as byte length u16 and UTF-8 bytes; stdin length u32 and exact stdin bytes |
+| 1 | 0 | Observation | exit code u8, stdout length u32, stderr length u32, followed by the separate stdout and stderr byte streams |
+| 1 | 1 | Checkpoint | SHA-256 over the ASCII domain echo:relic:1, a NUL separator, the full input payload, then the observation payload |
+
+Integers are little-endian. Arguments cannot contain NUL; an empty argument is preserved. The trace contains no executable path or source code. It does contain args, stdin, and stdout/stderr, so don't feed it secrets if you intend to share the trace or transcript. Output normalizes CRLF to LF and preserves lone CR and other bytes. A nonzero Relic exit is recorded as an observation, not an Echo failure.
+
+Limits are 1 MiB of source, up to 64 arguments totaling 8 KiB, 64 KiB of stdin, 1 MiB per observed output stream, and a five-second timeout per subprocess. Echo snapshots the source and any stdin file in a fresh scratch directory, passes a finite stdin stream (EOF when unspecified), and does not use a shell, search PATH, or pass Echo's environment. This is not a sandbox: Relic programs still execute with the user's privileges and external dependencies or effects are not captured. Record and replay only programs you trust.
+
+Replay validates the full trace before probing the interpreter. It requires explicit local executable, source, arguments and stdin that match the recorded input; it never takes a command or program from a trace. Replay reruns the selected local program and compares the observation and checkpoint at tick 1. Compare verifies and compares two traces without running either program.

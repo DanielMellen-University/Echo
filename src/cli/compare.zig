@@ -9,6 +9,9 @@ const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
 const output = @import("output.zig");
+const relic_schema = @import("../relic/schema.zig");
+const relic_verify = @import("../relic/verify.zig");
+const relic = @import("relic.zig");
 
 pub const usage =
     \\Usage: echo compare [--transcript] <expected> <actual>
@@ -151,6 +154,11 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
             act_h.schema_version,
         });
         return exit.corrupt;
+    }
+
+    if (exp_h.schema_id == relic_schema.schema_id) {
+        _ = relic_verify.validate(&exp_trace) catch |e| return relic.report("compare", e, err);
+        _ = relic_verify.validate(&act_trace) catch |e| return relic.report("compare", e, err);
     }
 
     var exp_rec = try replay_mod.run.fromTrace(gpa, &exp_trace);
