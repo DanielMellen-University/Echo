@@ -256,9 +256,9 @@ pub fn checkChunkTrailer(t: *Trace, offset: usize, h: chunk.ChunkHeader, header_
     return crc;
 }
 
-/// Decodes the events of one event chunk into t.events. On failure the
-/// chunk's events are dropped again, so only verified chunks contribute.
-fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{ OutOfMemory, Stop }!void {
+/// Validates events and updates the tally. A memory reader can collect
+/// event metadata; a bounded reader passes null and never retains an event.
+pub fn readEvents(gpa: ?Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{ OutOfMemory, Stop }!void {
     const mark = t.events.items.len;
     const saved = t.tally;
     errdefer {
@@ -290,7 +290,7 @@ fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usi
                 t.tally.skipped_optional += 1;
             },
         }
-        try t.events.append(gpa, .{ .event = ev, .chunk = h.sequence, .offset = event_offset });
+        if (gpa) |allocator| try t.events.append(allocator, .{ .event = ev, .chunk = h.sequence, .offset = event_offset });
         seen += 1;
     }
     if (seen != h.event_count) return t.stop(.corrupt, .event_count_mismatch, chunk_offset);
@@ -299,7 +299,7 @@ fn readEvents(gpa: Allocator, t: *Trace, h: chunk.ChunkHeader, chunk_offset: usi
 
 /// The terminal record must match what was read: event chunks, all events,
 /// each known class, and the tick of the last event.
-fn checkTerminal(t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{Stop}!Terminal {
+pub fn checkTerminal(t: *Trace, h: chunk.ChunkHeader, chunk_offset: usize, payload: []const u8) error{Stop}!Terminal {
     const term = Terminal.decode(payload) catch return t.stop(.corrupt, .bad_terminal, chunk_offset);
     const y = t.tally;
     const ok = h.event_count == 0 and
@@ -674,4 +674,21 @@ test "every single bit flip is caught or lands in an ignored field" {
             try std.testing.expect(i >= 6 and i != 8 and i != 9);
         }
     }
+}
+
+test "tally-only validation retains no event metadata and rolls back corruption" {
+    const gpa = std.testing.allocator;
+    const data = try sample(gpa);
+    defer gpa.free(data);
+    var t = Trace{};
+    const at = layout.file_header_len;
+    const h = try chunk.ChunkHeader.decode(data[at..][0..layout.chunk_header_len]);
+    const payload = data[at + layout.chunk_header_len ..][0..h.payload_len];
+    try readEvents(null, &t, h, at, payload);
+    try std.testing.expectEqual(@as(u64, 2), t.tally.events);
+    try std.testing.expectEqual(@as(usize, 0), t.events.items.len);
+    const before = t.tally;
+    try std.testing.expectError(error.Stop, readEvents(null, &t, h, at, payload));
+    try std.testing.expectEqual(Reason.duplicate_ordinal, t.reason);
+    try std.testing.expectEqualDeep(before, t.tally);
 }
