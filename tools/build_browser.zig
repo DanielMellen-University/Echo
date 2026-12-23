@@ -16,6 +16,15 @@ fn writePackage(template: []const u8, slots: []const Slot, output: *std.Io.Write
     try output.writeAll(remaining);
 }
 
+fn containsScriptEnd(text: []const u8) bool {
+    const delimiter = "</script";
+    if (text.len < delimiter.len) return false;
+    for (0..text.len - delimiter.len + 1) |i| {
+        if (std.ascii.eqlIgnoreCase(text[i..][0..delimiter.len], delimiter)) return true;
+    }
+    return false;
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
@@ -27,6 +36,7 @@ pub fn main(init: std.process.Init) !void {
     const wasm = try cwd.readFileAlloc(io, args[3], gpa, .limited(max_asset));
     const worker = try cwd.readFileAlloc(io, args[4], gpa, .limited(max_asset));
     const app = try cwd.readFileAlloc(io, args[5], gpa, .limited(max_asset));
+    if (containsScriptEnd(worker) or containsScriptEnd(app)) return error.UnsafeScriptAsset;
     // Only the source-controlled scripts are embedded. Trace data is not
     // an argument to this tool, and no input file is included in the page.
     const enc = std.base64.standard.Encoder;
@@ -46,6 +56,8 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "asset packer inserts in order and rejects missing or repeated markers" {
+    try std.testing.expect(containsScriptEnd("x</ScRiPt >"));
+    try std.testing.expect(!containsScriptEnd("safe emitted text"));
     var bytes: [64]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&bytes);
     try writePackage("A[1]B[2]C", &.{
