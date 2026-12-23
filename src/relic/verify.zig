@@ -33,7 +33,10 @@ pub fn validate(trace: *const format.Trace) !input.Digest {
         check.payload.len != @sizeOf(input.Digest))
         return error.MalformedRelicTrace;
     _ = try observation.Output.decode(result.payload);
-    return start.payload[0..@sizeOf(input.Digest)].*;
+    const fingerprint = start.payload[0..@sizeOf(input.Digest)].*;
+    const expected = record.checkpoint(fingerprint, result.payload);
+    if (!std.mem.eql(u8, &expected, check.payload)) return error.RelicCheckpointMismatch;
+    return fingerprint;
 }
 
 test "decode enforces Relic header and both ticks before accepting a fingerprint" {
@@ -47,6 +50,12 @@ test "decode enforces Relic header and both ticks before accepting a fingerprint
     defer t.deinit(gpa);
     const actual = try validate(&t);
     try std.testing.expectEqualSlices(u8, &digest, &actual);
+
+    const saved = t.events.items[2].event.payload;
+    const invalid: input.Digest = @splat(0);
+    t.events.items[2].event.payload = &invalid;
+    try std.testing.expectError(error.RelicCheckpointMismatch, validate(&t));
+    t.events.items[2].event.payload = saved;
 
     t.events.items[2].event.ordinal = 2;
     try std.testing.expectError(error.MalformedRelicTrace, validate(&t));
