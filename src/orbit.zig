@@ -432,3 +432,37 @@ test "record emits a setup input and a checkpoint every tick" {
     for (rec.items(), again.items()) |a, b| try std.testing.expect(a.eql(b));
     try std.testing.expectError(error.NoTicks, record(gpa, .{ .seed = 6, .ticks = 0, .bodies = 8 }));
 }
+
+/// Encodes a recording as a complete trace with the orbit header, in format
+/// 1.0 or format 2.0. The caller owns the bytes.
+pub fn encode(gpa: std.mem.Allocator, rec: Recording, seed: u64, format_major: u16) ![]u8 {
+    var w = try format.Writer.init(gpa, .{ .header = .{
+        .producer_id = producer_id,
+        .schema_id = schema_id,
+        .schema_version = schema_version,
+        .seed = seed,
+    } });
+    defer w.deinit();
+    for (rec.items()) |r| {
+        try w.append(.{ .class = r.class, .tick = r.tick, .ordinal = r.ordinal, .payload = r.payload });
+    }
+    const v1 = try w.finish();
+    if (format_major != 2) return v1;
+    defer gpa.free(v1);
+    return format.container.encodeV2(gpa, v1);
+}
+
+test "an encoded orbit recording reads back complete in both formats" {
+    const gpa = std.testing.allocator;
+    var rec = try record(gpa, .{ .seed = 6, .ticks = 12, .bodies = 8 });
+    defer rec.deinit();
+    for ([_]u16{ 1, 2 }) |major| {
+        const data = try encode(gpa, rec, 6, major);
+        defer gpa.free(data);
+        var t = try format.read(gpa, data);
+        defer t.deinit(gpa);
+        try std.testing.expectEqual(format.Status.complete, t.status);
+        try std.testing.expectEqual(schema_id, t.header.?.schema_id);
+        try std.testing.expectEqual(rec.items().len, t.events.items.len);
+    }
+}
