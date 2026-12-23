@@ -8,6 +8,10 @@ const args_mod = @import("args.zig");
 const exit = @import("exit.zig");
 const fs = @import("fs.zig");
 const output = @import("output.zig");
+const relic = @import("relic.zig");
+const relic_host = @import("../relic/host.zig");
+const relic_input = @import("../relic/input.zig");
+const relic_record = @import("../relic/record.zig");
 
 pub const default_seed: u64 = 6;
 pub const default_ticks: u32 = 12;
@@ -16,7 +20,7 @@ pub const default_jobs: u32 = 8;
 pub const usage =
     \\Usage: echo record --out <path> [options]
     \\
-    \\Records a seeded job queue run as an Echo trace file.
+    \\Records a seeded simulation or a trusted Relic program as an Echo trace.
     \\
     \\Options:
     \\  -o, --out <path>            Output trace file path (required)
@@ -26,12 +30,16 @@ pub const usage =
     \\  --reverse-tie-at <tick>     Reverse equal-priority tie breaking at this tick
     \\  --transcript <path>         Also write canonical transcript to this path
     \\  --format <1|2>              Trace format version to write (default: 1)
-    \\  --demo <jobqueue|orbit>     Demo to record (default: jobqueue)
+    \\  --demo <jobqueue|orbit|relic>  Producer (default: jobqueue)
+    \\  --relic <absolute path>    Pinned, trusted Relic executable
+    \\  --program <path>           Local Relic source to snapshot
+    \\  --stdin <path>             Optional finite stdin file
+    \\  -- <args...>               Literal arguments to Relic (last option)
     \\  -h, --help                  Print this help
     \\
 ;
 
-pub const Demo = enum { jobqueue, orbit };
+pub const Demo = enum { jobqueue, orbit, relic };
 
 pub const Options = struct {
     out_path: []const u8,
@@ -42,6 +50,7 @@ pub const Options = struct {
     reverse_tie_at: ?u64 = null,
     transcript_path: ?[]const u8 = null,
     format_major: u16 = 1,
+    relic_opts: relic.Options = .{},
 };
 
 pub const ParseOutcome = union(enum) {
@@ -59,6 +68,8 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     var transcript_path: ?[]const u8 = null;
     var format_major: u16 = 1;
     var demo: Demo = .jobqueue;
+    var relic_opts: relic.Options = .{};
+    var has_simulation_opts = false;
 
     var c = args_mod.Cursor.init(argv);
     while (c.next()) |arg| {
@@ -67,12 +78,16 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
         } else if (std.mem.eql(u8, arg, "--out") or std.mem.eql(u8, arg, "-o")) {
             out_path = c.nextValue() catch return .{ .err = "missing value for --out" };
         } else if (std.mem.eql(u8, arg, "--seed")) {
+            has_simulation_opts = true;
             seed = c.nextU64() catch return .{ .err = "invalid integer for --seed" };
         } else if (std.mem.eql(u8, arg, "--ticks")) {
+            has_simulation_opts = true;
             ticks = c.nextU32() catch return .{ .err = "invalid integer for --ticks" };
         } else if (std.mem.eql(u8, arg, "--jobs")) {
+            has_simulation_opts = true;
             jobs = c.nextU32() catch return .{ .err = "invalid integer for --jobs" };
         } else if (std.mem.eql(u8, arg, "--reverse-tie-at")) {
+            has_simulation_opts = true;
             reverse_tie_at = c.nextU64() catch return .{ .err = "invalid integer for --reverse-tie-at" };
         } else if (std.mem.eql(u8, arg, "--transcript")) {
             transcript_path = c.nextValue() catch return .{ .err = "missing value for --transcript" };
@@ -91,15 +106,21 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
                 demo = .jobqueue;
             } else if (std.mem.eql(u8, v, "orbit")) {
                 demo = .orbit;
+            } else if (std.mem.eql(u8, v, "relic")) {
+                demo = .relic;
             } else {
-                return .{ .err = "--demo must be jobqueue or orbit" };
+                return .{ .err = "--demo must be jobqueue, orbit or relic" };
             }
-        } else {
+        } else if (!(relic_opts.parse(arg, &c) catch return .{ .err = "missing or duplicate Relic option value" })) {
             return .{ .err = "unexpected argument" };
         }
     }
 
     const path = out_path orelse return .{ .err = "missing required option --out <path>" };
+    if (demo == .relic and (relic_opts.executable == null or relic_opts.program == null))
+        return .{ .err = "--demo relic requires --relic and --program" };
+    if (demo == .relic and has_simulation_opts) return .{ .err = "simulation options cannot be used with --demo relic" };
+    if (demo != .relic and relic_opts.present()) return .{ .err = "Relic options require --demo relic" };
     if (ticks == 0) return .{ .err = "--ticks must be at least 1" };
     if (demo == .orbit and jobs == 0) return .{ .err = "--jobs (bodies) must be at least 1 for the orbit demo" };
 
@@ -112,6 +133,7 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
         .reverse_tie_at = reverse_tie_at,
         .transcript_path = transcript_path,
         .format_major = format_major,
+        .relic_opts = relic_opts,
     } };
 }
 
@@ -135,6 +157,8 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         }
     }
 
+    if (opts.demo == .relic) return runRelic(gpa, io, opts, out, err);
+
     var rec = switch (opts.demo) {
         .jobqueue => try replay.record(gpa, .{
             .seed = opts.seed,
@@ -148,12 +172,14 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
             .bodies = opts.jobs,
             .reverse_impulse_at = opts.reverse_tie_at,
         }),
+        .relic => unreachable,
     };
     defer rec.deinit();
 
     const encoded = switch (opts.demo) {
         .jobqueue => try replay.encodeVersion(gpa, rec, opts.seed, opts.format_major),
         .orbit => try orbit.encode(gpa, rec, opts.seed, opts.format_major),
+        .relic => unreachable,
     };
     defer gpa.free(encoded);
 
@@ -203,6 +229,49 @@ pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytyp
         try out.print("transcript: {s}\n", .{tpath});
     }
     return exit.ok;
+}
+
+fn runRelic(gpa: std.mem.Allocator, io: Io, opts: Options, out: anytype, err: anytype) !u8 {
+    if (try opts.relic_opts.aliasesOutput(gpa, io, opts.out_path) or
+        (if (opts.transcript_path) |path| try opts.relic_opts.aliasesOutput(gpa, io, path) else false))
+    {
+        try err.writeAll("echo record: output aliases a Relic input file\n");
+        return exit.usage;
+    }
+    const local = relic.Local.read(gpa, io, opts.relic_opts) catch |e| return relic.report("record", e, err);
+    defer local.deinit(gpa);
+    const digest = try relic_input.fingerprint(local.source);
+    const captured = relic_host.execute(gpa, io, opts.relic_opts.executable.?, local.source, local.invocation) catch |e| return relic.report("record", e, err);
+    defer captured.deinit(gpa);
+    var rec = try relic_record.makeInvocation(gpa, digest, local.invocation, captured.output());
+    defer rec.deinit();
+    const encoded = try relic_record.encode(gpa, rec, opts.format_major);
+    defer gpa.free(encoded);
+
+    fs.writeAll(io, opts.out_path, encoded) catch |e| {
+        try err.print("echo record: cannot write '{s}': {s}\n", .{ opts.out_path, @errorName(e) });
+        return exit.io_error;
+    };
+    if (opts.transcript_path) |path| {
+        const text = try replay.transcript.render(gpa, rec.items());
+        defer gpa.free(text);
+        fs.writeAll(io, path, text) catch |e| {
+            try err.print("echo record: cannot write transcript '{s}': {s}\n", .{ path, @errorName(e) });
+            return exit.io_error;
+        };
+    }
+    try out.print("recorded {s}\nproducer: relic\nprogram_exit: {d}\n", .{ opts.out_path, captured.exit_code });
+    try output.writeCheckpointLine(out, "final_checkpoint", output.lastCheckpoint(rec.items()));
+    return exit.ok;
+}
+
+test "Relic options require explicit producer and preserve literal arguments" {
+    const opts = parseOptions(&.{ "--out", "r.echo", "--demo", "relic", "--relic", "/bin/relic", "--program", "p.relic", "--", "--help", "two words" });
+    try std.testing.expectEqual(Demo.relic, opts.ok.demo);
+    try std.testing.expectEqualStrings("--help", opts.ok.relic_opts.argv.?[0]);
+    try std.testing.expectEqualStrings("two words", opts.ok.relic_opts.argv.?[1]);
+    try std.testing.expect(parseOptions(&.{ "--out", "r.echo", "--program", "p.relic" }) == .err);
+    try std.testing.expect(parseOptions(&.{ "--out", "r.echo", "--demo", "relic" }) == .err);
 }
 
 test "parseOptions applies demo defaults and parses all flags" {
