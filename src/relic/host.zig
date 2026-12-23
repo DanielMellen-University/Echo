@@ -49,20 +49,33 @@ pub fn readSource(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
 }
 
 /// Executes only the byte snapshot supplied by the caller in its scratch cwd.
-pub fn execute(gpa: std.mem.Allocator, io: Io, executable: []const u8, source: []const u8) !Captured {
+pub fn execute(
+    gpa: std.mem.Allocator,
+    io: Io,
+    executable: []const u8,
+    source: []const u8,
+    invocation: input.Invocation,
+) !Captured {
     if (source.len > input.max_source_bytes) return error.SourceTooLarge;
+    try invocation.validate();
     try checkVersion(gpa, io, executable);
     var scratch = try snapshot.Scratch.create(gpa, io, .cwd(), source);
     defer scratch.deinit(gpa, io);
     const cwd = try Io.Dir.cwd().realPathFileAlloc(io, scratch.path, gpa);
     defer gpa.free(cwd);
-    const child = try process.capture(
-        gpa,
-        io,
-        &.{ executable, "--vm", snapshot.filename },
-        .{ .path = cwd },
-        observation.max_stream_bytes,
-    );
+    var argv: [3 + input.max_args][]const u8 = undefined;
+    argv[0..3].* = .{ executable, "--vm", snapshot.filename };
+    @memcpy(argv[3..][0..invocation.args.len], invocation.args);
+    const child = if (invocation.stdin.len == 0)
+        try process.capture(gpa, io, argv[0 .. 3 + invocation.args.len], .{ .path = cwd }, observation.max_stream_bytes)
+    else child: {
+        var dir = try Io.Dir.cwd().openDir(io, scratch.path, .{});
+        defer dir.close(io);
+        try dir.writeFile(io, .{ .sub_path = "stdin", .data = invocation.stdin, .flags = .{ .exclusive = true } });
+        const stdin_file = try dir.openFile(io, "stdin", .{});
+        defer stdin_file.close(io);
+        break :child try process.captureWithInput(gpa, io, argv[0 .. 3 + invocation.args.len], .{ .path = cwd }, observation.max_stream_bytes, stdin_file);
+    };
     defer process.free(gpa, child);
     const code = switch (child.term) {
         .exited => |value| value,
@@ -88,4 +101,14 @@ test "source reads are bounded and reject directories" {
     const data = try readSource(gpa, io, p);
     defer gpa.free(data);
     try std.testing.expectEqualStrings("42", data);
+}
+
+pub fn readStdin(gpa: std.mem.Allocator, io: Io, path: []const u8) ![]u8 {
+    const file = try Io.Dir.cwd().statFile(io, path, .{});
+    if (file.kind != .file) return error.StdinMustBeRegularFile;
+    if (file.size > input.max_stdin_bytes) return error.RelicStdinTooLarge;
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(input.max_stdin_bytes)) catch |e| switch (e) {
+        error.StreamTooLong => error.RelicStdinTooLarge,
+        else => return e,
+    };
 }
