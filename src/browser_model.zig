@@ -69,3 +69,80 @@ test "browser summary keeps both format versions and exact corrupt offsets" {
         try std.testing.expectEqual(expected.first_bad_offset, cut.summary.trace.first_bad_offset);
     }
 }
+
+fn className(class: format.Class) []const u8 {
+    return switch (class) {
+        .input => "input",
+        .observation => "observation",
+        .checkpoint => "checkpoint",
+        else => "extension",
+    };
+}
+
+fn writeEvent(json: *std.json.Stringify, item: format.reader.TraceEvent) !void {
+    const ev = item.event;
+    const preview = ev.payload[0..@min(ev.payload.len, max_preview_bytes)];
+    var hex: [max_preview_bytes * 2]u8 = undefined;
+    const digits = "0123456789abcdef";
+    for (preview, 0..) |b, i| {
+        hex[i * 2] = digits[b >> 4];
+        hex[i * 2 + 1] = digits[b & 15];
+    }
+    var tick: [20]u8 = undefined;
+    try json.write(.{
+        .tick = std.fmt.bufPrint(&tick, "{d}", .{ev.tick}) catch unreachable,
+        .ordinal = ev.ordinal,
+        .class = className(ev.class),
+        .optional = ev.isOptional(),
+        .chunk = item.chunk,
+        .offset = item.offset,
+        .preview = hex[0 .. preview.len * 2],
+        .payload_bytes = ev.payload.len,
+    });
+}
+
+/// Writes just one bounded page of verified events in (tick, ordinal)
+/// order. Payloads are display-only hexadecimal, never markup or code.
+pub fn writePage(gpa: std.mem.Allocator, trace: Trace, bytes: []const u8, start: usize, writer: *std.Io.Writer) !void {
+    const mem = format.source.Memory{ .data = bytes };
+    var body: format.stream.BodyReader = undefined;
+    var scanner = trace.plan.scanner(gpa, body.init(mem.source(), trace.plan));
+    defer scanner.deinit();
+    var cursor = format.stream.EventCursor{ .scanner = &scanner };
+    var json = std.json.Stringify{ .writer = writer };
+    try json.beginArray();
+    const count = trace.summary.trace.tally.events;
+    if (start < count) {
+        var index: usize = 0;
+        while (try cursor.next()) |record| : (index += 1) {
+            if (index < start) continue;
+            try writeEvent(&json, record);
+            if (index - start + 1 == page_size) break;
+        }
+    }
+    try json.endArray();
+}
+
+test "paging bounds payload, preserves checkpoints and excludes an unverified tail" {
+    const gpa = std.testing.allocator;
+    var w = try format.Writer.init(gpa, .{});
+    defer w.deinit();
+    const large: [250]u8 = @splat('x');
+    try w.append(.{ .class = .observation, .tick = 2, .ordinal = 0, .payload = &large });
+    try w.endChunk();
+    try w.append(.{ .class = .checkpoint, .tick = 3, .ordinal = 0, .payload = "<script>alert(1)</script>" });
+    const bytes = try w.finish();
+    defer gpa.free(bytes);
+    const trace = try open(gpa, bytes);
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    try writePage(gpa, trace, bytes, 1, &output.writer);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"class\":\"checkpoint\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "<script>") == null);
+    output.clearRetainingCapacity();
+    const cut = bytes[0 .. bytes.len - 90];
+    try writePage(gpa, try open(gpa, cut), cut, 0, &output.writer);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"payload_bytes\":250") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"class\":\"checkpoint\"") == null);
+    try std.testing.expect(output.written().len < 512);
+}
