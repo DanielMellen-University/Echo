@@ -226,3 +226,78 @@ test "setup draws exact binary fractions and is repeatable" {
     }
     try std.testing.expectError(error.NoBodies, setup(gpa, 6, 0));
 }
+
+pub const domain_tag = "echo.orbit.state.v1\x00";
+/// Bytes of the canonical state before the bodies.
+pub const canonical_fixed_len = domain_tag.len + 8 * 3 + 4 + 4;
+pub const canonical_body_len = 32;
+pub const Digest = [std.crypto.hash.sha2.Sha256.digest_length]u8;
+
+pub const State = struct {
+    seed: u64,
+    rng_state: u64,
+    /// Virtual clock: the number of finished ticks.
+    clock: u64 = 0,
+    bodies: []Body,
+
+    fn fixedPart(self: State) [canonical_fixed_len]u8 {
+        var b: [canonical_fixed_len]u8 = @splat(0);
+        @memcpy(b[0..domain_tag.len], domain_tag);
+        const p = domain_tag.len;
+        std.mem.writeInt(u64, b[p..][0..8], self.seed, .little);
+        std.mem.writeInt(u64, b[p + 8 ..][0..8], self.rng_state, .little);
+        std.mem.writeInt(u64, b[p + 16 ..][0..8], self.clock, .little);
+        std.mem.writeInt(u32, b[p + 24 ..][0..4], @intCast(self.bodies.len), .little);
+        return b;
+    }
+
+    fn bodyBytes(body: Body) [canonical_body_len]u8 {
+        var b: [canonical_body_len]u8 = undefined;
+        float.write64(&b, 0, body.x);
+        float.write64(&b, 8, body.y);
+        float.write64(&b, 16, body.vx);
+        float.write64(&b, 24, body.vy);
+        return b;
+    }
+
+    /// The canonical bytes of DESIGN.md. The caller owns the result.
+    pub fn canonical(self: State, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const out = try gpa.alloc(u8, canonical_fixed_len + canonical_body_len * self.bodies.len);
+        @memcpy(out[0..canonical_fixed_len], &self.fixedPart());
+        for (self.bodies, 0..) |body, i| {
+            @memcpy(out[canonical_fixed_len + i * canonical_body_len ..][0..canonical_body_len], &bodyBytes(body));
+        }
+        return out;
+    }
+
+    /// SHA-256 of the canonical bytes, computed without allocating.
+    pub fn digest(self: State) Digest {
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        h.update(&self.fixedPart());
+        for (self.bodies) |body| h.update(&bodyBytes(body));
+        var out: Digest = undefined;
+        h.final(&out);
+        return out;
+    }
+};
+
+test "canonical state carries floats in canonical encoding" {
+    const gpa = std.testing.allocator;
+    var bodies = [_]Body{.{ .x = 1.0, .y = -0.0, .vx = 0.5, .vy = -0.25 }};
+    const s = State{ .seed = 6, .rng_state = 7, .clock = 3, .bodies = &bodies };
+    const bytes = try s.canonical(gpa);
+    defer gpa.free(bytes);
+    try std.testing.expectEqual(canonical_fixed_len + 32, bytes.len);
+    try std.testing.expectEqualStrings(domain_tag, bytes[0..domain_tag.len]);
+    const body = bytes[canonical_fixed_len..];
+    try std.testing.expectEqualSlices(u8, &float.encode64(1.0), body[0..8]);
+    // -0.0 in state hashes as +0.0.
+    try std.testing.expectEqualSlices(u8, &@as([8]u8, @splat(0)), body[8..16]);
+    var want: Digest = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &want, .{});
+    try std.testing.expectEqualSlices(u8, &want, &s.digest());
+    bodies[0].y = 0.0;
+    try std.testing.expectEqualSlices(u8, &want, &s.digest());
+    bodies[0].x = 1.0 + 0.00390625;
+    try std.testing.expect(!std.mem.eql(u8, &want, &s.digest()));
+}
