@@ -326,13 +326,22 @@ pub const Sim = struct {
     /// inputs in order. Each record goes to out.add(class, tick, payload):
     /// the inputs, a start, a finish, then the checkpoint.
     pub fn step(self: *Sim, gpa: std.mem.Allocator, arrivals: []const Arrival, out: anytype) !void {
+        for (arrivals) |arrival| try self.acceptArrival(gpa, arrival, out);
+        try self.finishTick(out);
+    }
+
+    /// Accepts one arrival without a separate array for all inputs at a tick.
+    pub fn acceptArrival(self: *Sim, gpa: std.mem.Allocator, arrival: Arrival, out: anytype) !void {
+        const s = &self.state;
+        if (arrival.tick != s.clock) return error.BadInput;
+        try s.queue.append(gpa, .{ .id = arrival.job_id, .priority = arrival.priority, .service = arrival.service });
+        try out.add(.input, s.clock, &arrival.encode());
+    }
+
+    /// Completes the current tick after its last arrival.
+    pub fn finishTick(self: *Sim, out: anytype) !void {
         const s = &self.state;
         const tick = s.clock;
-        for (arrivals) |a| {
-            if (a.tick != tick) return error.BadInput;
-            try s.queue.append(gpa, .{ .id = a.job_id, .priority = a.priority, .service = a.service });
-            try out.add(.input, tick, &a.encode());
-        }
         if (s.running == null) {
             const reverse = if (self.reverse_tie_at) |t| t == tick else false;
             if (pick(s.queue.items, reverse)) |i| {
