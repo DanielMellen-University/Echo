@@ -33,6 +33,7 @@
     worker.addEventListener("error", () => {
       const error = new Error("The offline reader stopped. Reload this page to restart it.");
       boot.textContent = error.message;
+      for (const control of document.querySelectorAll("main input, main button")) control.disabled = true;
       for (const request of pending.values()) request.reject(error);
       pending.clear();
       worker.terminate();
@@ -154,7 +155,17 @@
       status.textContent = labels[data.status] || "Unknown trace status";
       status.dataset.state = data.status;
       if (data.reason !== "none") {
-        appendFact(facts, "Reader reason", data.reason.replaceAll("_", " "));
+        const reasons = {
+          bad_magic: "The file is not an Echo trace.",
+          short_file_header: "The file header is too short or its length is invalid.",
+          unverified_tail: "The final bytes cannot be verified.",
+          missing_terminal: "The trace ends without a terminal record.",
+          bad_checksum: "A chunk checksum failed.",
+          digest_mismatch: "The format 2.0 whole-file digest does not match.",
+          bad_compression: "The format 2.0 compressed body cannot be decoded.",
+          trailing_bytes: "There are extra bytes after the trace ends.",
+        };
+        appendFact(facts, "Reader reason", reasons[data.reason] || data.reason.replaceAll("_", " "));
         if (data.first_bad_offset !== null) appendFact(facts, "First bad offset", data.first_bad_offset);
       }
       appendFact(facts, "Verified end offset", data.verified_end_offset);
@@ -164,6 +175,7 @@
       appendFact(facts, "Events", data.events);
       appendFact(facts, "Checkpoints", data.checkpoints);
       if (data.digest_status !== "none") appendFact(facts, "File digest", "SHA-256 " + data.digest_status + (data.digest ? " " + data.digest : ""));
+      if (data.compression === "deflate") appendFact(facts, "Event offsets", "Decompressed trace coordinates");
     }
 
     async function select(file) {
@@ -253,6 +265,9 @@
 
     button.addEventListener("click", async () => {
       const active = ++generation;
+      result = null;
+      left.highlight(null);
+      right.highlight(null);
       button.disabled = true;
       jump.hidden = true;
       status.dataset.state = "";
