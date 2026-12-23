@@ -16,6 +16,7 @@ pub const relic_schema = @import("relic/schema.zig");
 pub const relic_input = @import("relic/input.zig");
 pub const relic_observation = @import("relic/observation.zig");
 pub const relic_record = @import("relic/record.zig");
+pub const relic_verify = @import("relic/verify.zig");
 pub const cli = @import("cli.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
 
