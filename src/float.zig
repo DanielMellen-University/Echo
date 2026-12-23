@@ -138,3 +138,29 @@ test "decode64 rejects non-canonical bytes" {
         try std.testing.expectError(error.NonCanonical, decode64(&b));
     }
 }
+
+/// Encodes a value as 4 canonical little endian bytes.
+pub fn encode32(v: f32) [4]u8 {
+    var b: [4]u8 = undefined;
+    std.mem.writeInt(u32, &b, canonicalBits32(v), .little);
+    return b;
+}
+
+/// Decodes 4 canonical little endian bytes. See decode64.
+pub fn decode32(b: *const [4]u8) DecodeError!f32 {
+    const bits = std.mem.readInt(u32, b, .little);
+    if (!isCanonicalBits32(bits)) return error.NonCanonical;
+    return @bitCast(bits);
+}
+
+test "encode32 is little endian and decode32 round trips or rejects" {
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0x80, 0x3f }, &encode32(1.0));
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0xc0, 0x7f }, &encode32(std.math.nan(f32)));
+    const values = [_]f32{ 0.0, -0.5, 3.25, std.math.inf(f32), -std.math.inf(f32) };
+    for (values) |v| try std.testing.expectEqual(v, try decode32(&encode32(v)));
+    var b: [4]u8 = undefined;
+    for ([_]u32{ sign32, 0x7fc00001, 0xffc00000 }) |bits| {
+        std.mem.writeInt(u32, &b, bits, .little);
+        try std.testing.expectError(error.NonCanonical, decode32(&b));
+    }
+}
