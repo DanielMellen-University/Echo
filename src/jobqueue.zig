@@ -112,12 +112,34 @@ pub fn setup(gpa: std.mem.Allocator, seed: u64, ticks: u32, jobs: u32) error{ Ou
     const out = try gpa.alloc(Job, jobs);
     var rng = SplitMix64.init(seed);
     for (out, 0..) |*job, i| {
-        const arrival = rng.bounded(ticks);
-        const service = rng.bounded(5) + 1;
-        const priority = rng.bounded(3);
-        job.* = .{ .id = @intCast(i), .arrival = arrival, .service = @intCast(service), .priority = @intCast(priority) };
+        job.* = drawJob(&rng, ticks, @intCast(i));
     }
     return .{ .jobs = out, .rng_state = rng.state };
+}
+
+fn drawJob(rng: *SplitMix64, ticks: u32, id: u32) Job {
+    const arrival = rng.bounded(ticks);
+    const service = rng.bounded(5) + 1;
+    const priority = rng.bounded(3);
+    return .{ .id = id, .arrival = arrival, .service = @intCast(service), .priority = @intCast(priority) };
+}
+
+/// Advances the same setup generator without retaining a job table.
+pub fn setupState(seed: u64, ticks: u32, jobs: u32) error{NoTicks}!u64 {
+    if (ticks == 0) return error.NoTicks;
+    var rng = SplitMix64.init(seed);
+    for (0..jobs) |i| _ = drawJob(&rng, ticks, @intCast(i));
+    return rng.state;
+}
+
+test "replay setup state needs no generated job table" {
+    const gpa = std.testing.allocator;
+    for ([_]u32{ 0, 1, 8, 101 }) |jobs| {
+        const s = try setup(gpa, 6, 13, jobs);
+        defer gpa.free(s.jobs);
+        try std.testing.expectEqual(s.rng_state, try setupState(6, 13, jobs));
+    }
+    try std.testing.expectError(error.NoTicks, setupState(6, 0, 8));
 }
 
 test "setup draws the fixture jobs for seed 6" {
