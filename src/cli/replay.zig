@@ -337,3 +337,59 @@ test "stream CLI preserves matched output and reports the first divergence" {
     try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--stream", "--transcript", "-" }, &streamed.writer, &err.writer));
     try std.testing.expectEqualStrings(legacy.written(), streamed.written());
 }
+
+test "stream transcript file preserves canonical bytes and input alias checks" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = "fixtures/seeded-jobqueue.echo";
+    const transcript = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/stream.txt", .{tmp.sub_path});
+    defer gpa.free(transcript);
+    var stdout: std.Io.Writer.Allocating = .init(gpa);
+    defer stdout.deinit();
+    var stderr: std.Io.Writer.Allocating = .init(gpa);
+    defer stderr.deinit();
+    try std.testing.expectEqual(exit.ok, try run(gpa, io, &.{ path, "--stream", "--transcript", transcript }, &stdout.writer, &stderr.writer));
+    const text = try fs.readAll(gpa, io, transcript);
+    defer gpa.free(text);
+    const canonical = try fs.readAll(gpa, io, "fixtures/replay/clean.transcript");
+    defer gpa.free(canonical);
+    try std.testing.expectEqualStrings(canonical, text);
+    try std.testing.expectEqual(exit.usage, try run(gpa, io, &.{ path, "--stream", "--transcript", path }, &stdout.writer, &stderr.writer));
+}
+
+test "stream Orbit CLI preserves first mismatch output in both containers" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/stream-orbit.echo", .{tmp.sub_path});
+    defer gpa.free(path);
+    var orbit_run = try orbit.record(gpa, .{ .seed = 41, .ticks = 16, .bodies = 5 });
+    defer orbit_run.deinit();
+    const changed = for (orbit_run.records.items) |*r| {
+        if (r.tick == 6 and r.class == .observation) {
+            r.payload = "synthetically replaced";
+            break true;
+        }
+    } else false;
+    try std.testing.expect(changed);
+    var original: std.Io.Writer.Allocating = .init(gpa);
+    defer original.deinit();
+    var streamed: std.Io.Writer.Allocating = .init(gpa);
+    defer streamed.deinit();
+    var errout: std.Io.Writer.Allocating = .init(gpa);
+    defer errout.deinit();
+    for ([_]u16{ 1, 2 }) |major| {
+        const bytes = try orbit.encode(gpa, orbit_run, 41, major);
+        defer gpa.free(bytes);
+        try fs.writeAll(io, path, bytes);
+        original.clearRetainingCapacity();
+        streamed.clearRetainingCapacity();
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{path}, &original.writer, &errout.writer));
+        try std.testing.expectEqual(exit.mismatch, try run(gpa, io, &.{ path, "--stream" }, &streamed.writer, &errout.writer));
+        try std.testing.expectEqualStrings(original.written(), streamed.written());
+        try std.testing.expect(std.mem.indexOf(u8, streamed.written(), "first_mismatch_tick: 6\n") != null);
+    }
+}
