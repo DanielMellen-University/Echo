@@ -8,6 +8,7 @@ const format = @import("../format.zig");
 const transcript = @import("../replay/transcript.zig");
 const Model = @import("model.zig").Model;
 const State = @import("state.zig").State;
+const keys = @import("keys.zig");
 
 const hex_digits = "0123456789abcdef";
 
@@ -559,7 +560,7 @@ pub fn writeFrame(
         try writeTruncated(writer, line, width);
     }
     var body_written: usize = 0;
-    for (body.items) |line| {
+    for (body.items[0..@min(body.items.len, body_rows)]) |line| {
         try writeNewline(writer, options);
         try writer.writeAll(line);
         body_written += 1;
@@ -618,6 +619,11 @@ fn buildBodyLines(
     body_rows: usize,
     options: Options,
 ) !void {
+    switch (state.mode) {
+        .help => return buildHelpLines(gpa, body, width, body_rows),
+        .detail => return buildDetailLines(gpa, body, model, state, width, body_rows),
+        .browse => {},
+    }
     if (model.isEmpty()) {
         try body.append(gpa, try gpa.dupe(u8, "no verified events"));
         return;
@@ -643,6 +649,101 @@ fn buildBodyLines(
         });
         try body.append(gpa, try line.toOwnedSlice());
     }
+}
+
+fn appendTruncatedLine(
+    gpa: std.mem.Allocator,
+    body: *std.ArrayList([]u8),
+    text: []const u8,
+    width: usize,
+) !void {
+    var line: std.Io.Writer.Allocating = .init(gpa);
+    errdefer line.deinit();
+    try writeTruncated(&line.writer, text, width);
+    try body.append(gpa, try line.toOwnedSlice());
+}
+
+fn buildHelpLines(
+    gpa: std.mem.Allocator,
+    body: *std.ArrayList([]u8),
+    width: usize,
+    body_rows: usize,
+) !void {
+    try appendTruncatedLine(gpa, body, "keys:", width);
+    for (keys.help_lines) |line| {
+        if (body.items.len >= body_rows) return;
+        try appendTruncatedLine(gpa, body, line, width);
+    }
+}
+
+/// Detail for the cursor event: every field, then the full payload hex
+/// wrapped to the frame width. A payload too long for the body ends
+/// with a count of the bytes not shown.
+fn buildDetailLines(
+    gpa: std.mem.Allocator,
+    body: *std.ArrayList([]u8),
+    model: Model,
+    state: *State,
+    width: usize,
+    body_rows: usize,
+) !void {
+    if (model.isEmpty()) {
+        try body.append(gpa, try gpa.dupe(u8, "no verified events"));
+        return;
+    }
+    const te = model.events()[@min(state.cursor, model.eventCount() - 1)];
+    const ev = te.event;
+    var label_buf: [24]u8 = undefined;
+    const label = classLabel(ev.class, &label_buf);
+
+    try appendTruncatedLine(gpa, body, "event detail", width);
+    try appendPrintedLine(gpa, body, width, "tick: {d} ordinal: {d} class: {s}", .{
+        ev.tick,
+        ev.ordinal,
+        label,
+    });
+    try appendPrintedLine(gpa, body, width, "flags: {d}{s} chunk: {d} offset: {d}", .{
+        ev.flags,
+        if (ev.isOptional()) " (optional)" else "",
+        te.chunk,
+        te.offset,
+    });
+    if (model.isMismatchTick(ev.tick)) {
+        try appendTruncatedLine(gpa, body, "first_mismatch: yes", width);
+    }
+    try appendPrintedLine(gpa, body, width, "payload_bytes: {d}", .{ev.payload.len});
+    try appendTruncatedLine(gpa, body, "payload_hex:", width);
+
+    const chars_per_line = @max(width / 2 * 2, 2);
+    const bytes_per_line = chars_per_line / 2;
+    const hex_budget = if (body_rows > body.items.len) body_rows - body.items.len else 0;
+    const hex_needed = (ev.payload.len + bytes_per_line - 1) / bytes_per_line;
+    const cut = hex_needed > hex_budget;
+    const hex_lines = if (cut and hex_budget > 0) hex_budget - 1 else @min(hex_needed, hex_budget);
+    var shown: usize = 0;
+    for (0..hex_lines) |_| {
+        const take = @min(bytes_per_line, ev.payload.len - shown);
+        var line: std.Io.Writer.Allocating = .init(gpa);
+        errdefer line.deinit();
+        try writeHex(&line.writer, ev.payload[shown..][0..take]);
+        try body.append(gpa, try line.toOwnedSlice());
+        shown += take;
+    }
+    if (cut and hex_budget > 0) {
+        try appendPrintedLine(gpa, body, width, "... ({d} more bytes)", .{ev.payload.len - shown});
+    }
+}
+
+fn appendPrintedLine(
+    gpa: std.mem.Allocator,
+    body: *std.ArrayList([]u8),
+    width: usize,
+    comptime fmt: []const u8,
+    args: anytype,
+) !void {
+    const text = try std.fmt.allocPrint(gpa, fmt, args);
+    defer gpa.free(text);
+    try appendTruncatedLine(gpa, body, text, width);
 }
 
 /// Returns the index one past the last event the viewport shows, moving
@@ -787,4 +888,104 @@ test "a short frame keeps the trace, status, and summary header lines" {
     try std.testing.expect(std.mem.indexOf(u8, text, "trace: clean.echo\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "status: complete\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "actual_checkpoint: cc\n") != null);
+}
+
+test "help frame lists the keys" {
+    const gpa = std.testing.allocator;
+    var sample = try listingTrace(gpa);
+    defer gpa.free(sample.data);
+    defer sample.trace.deinit(gpa);
+    const model = Model.init(&sample.trace);
+
+    var state = State{ .mode = .help };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "clean.echo",
+        .width = 80,
+        .height = 24,
+    });
+    const text = aw.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "keys:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "next event") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "jump to first mismatching tick") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "q, Ctrl-C") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\ntick 0\n") == null);
+}
+
+test "detail frame shows every field and the full payload hex" {
+    const gpa = std.testing.allocator;
+    var payload: [40]u8 = undefined;
+    for (&payload, 0..) |*b, i| b.* = @intCast(i);
+    var w = try format.Writer.init(gpa, .{});
+    defer w.deinit();
+    try w.append(.{ .class = .checkpoint, .tick = 6, .ordinal = 1, .payload = &payload });
+    const data = try w.finish();
+    defer gpa.free(data);
+    var trace = try format.read(gpa, data);
+    defer trace.deinit(gpa);
+    const model = Model.init(&trace);
+
+    var state = State{ .mode = .detail };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "one.echo",
+        .width = 40,
+        .height = 24,
+    });
+    const text = aw.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "event detail\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "tick: 6 ordinal: 1 class: checkpoint\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "flags: 0 chunk: 0 offset: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "payload_bytes: 40\n") != null);
+    // Hex wraps at 40 columns: 20 bytes on the first line.
+    try std.testing.expect(std.mem.indexOf(u8, text, "000102030405060708090a0b0c0d0e0f10111213\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "1415161718191a1b1c1d1e1f2021222324252627\n") != null);
+}
+
+test "detail frame counts payload bytes that do not fit" {
+    const gpa = std.testing.allocator;
+    const payload: [400]u8 = @splat(0x5a);
+    var w = try format.Writer.init(gpa, .{});
+    defer w.deinit();
+    try w.append(.{ .class = .observation, .tick = 1, .ordinal = 0, .payload = &payload });
+    const data = try w.finish();
+    defer gpa.free(data);
+    var trace = try format.read(gpa, data);
+    defer trace.deinit(gpa);
+    const model = Model.init(&trace);
+
+    var state = State{ .mode = .detail };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "big.echo",
+        .width = 40,
+        .height = 16,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "more bytes)") != null);
+    try std.testing.expectEqual(@as(usize, 15), std.mem.count(u8, aw.written(), "\n"));
+}
+
+test "detail frame marks the mismatch tick" {
+    const gpa = std.testing.allocator;
+    var clean = try divergedTrace(gpa, &.{0xaa});
+    defer gpa.free(clean.data);
+    defer clean.trace.deinit(gpa);
+    var diverged = try divergedTrace(gpa, &.{0xcc});
+    defer gpa.free(diverged.data);
+    defer diverged.trace.deinit(gpa);
+    const model = try Model.initCompare(gpa, &clean.trace, &diverged.trace);
+
+    var state = State{ .mode = .detail, .cursor = 1 };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try writeFrame(gpa, &aw.writer, model, &state, .{
+        .title = "clean.echo",
+        .compare_title = "diverged.echo",
+        .width = 80,
+        .height = 24,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "first_mismatch: yes\n") != null);
 }
