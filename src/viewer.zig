@@ -9,9 +9,13 @@ pub const model = @import("viewer/model.zig");
 pub const Model = model.Model;
 pub const keys = @import("viewer/keys.zig");
 pub const Key = keys.Key;
+pub const state = @import("viewer/state.zig");
+pub const State = state.State;
+pub const Mode = state.Mode;
 
 test {
     std.testing.refAllDecls(@This());
     _ = model;
     _ = keys;
+    _ = state;
 }
