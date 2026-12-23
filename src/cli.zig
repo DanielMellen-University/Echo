@@ -13,6 +13,7 @@ pub const record = @import("cli/record.zig");
 pub const inspect = @import("cli/inspect.zig");
 pub const replay = @import("cli/replay.zig");
 pub const compare = @import("cli/compare.zig");
+pub const view = @import("cli/view.zig");
 
 pub const usage =
     \\Echo, a trace recorder, inspector, and deterministic replay tool.
@@ -24,6 +25,7 @@ pub const usage =
     \\  inspect   Classify a trace file and print its summary or chunk index
     \\  replay    Replay a trace on the virtual clock and verify checkpoints
     \\  compare   Compare two traces or canonical transcripts for divergence
+    \\  view      List a trace by tick in the terminal, marking divergence
     \\  version   Print the Echo version and the trace format version
     \\  help      Print this help or help for a command
     \\
@@ -51,6 +53,9 @@ pub fn printCommandHelp(cmd: []const u8, out: anytype, err: anytype) !u8 {
         return exit.ok;
     } else if (std.mem.eql(u8, cmd, "compare")) {
         try out.writeAll(compare.usage);
+        return exit.ok;
+    } else if (std.mem.eql(u8, cmd, "view")) {
+        try out.writeAll(view.usage);
         return exit.ok;
     }
     try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
@@ -119,6 +124,9 @@ fn dispatch(
     if (std.mem.eql(u8, cmd, "compare")) {
         return compare.run(gpa, io, rest, out, err);
     }
+    if (std.mem.eql(u8, cmd, "view")) {
+        return view.run(gpa, io, rest, out, err);
+    }
 
     try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
     return exit.usage;
@@ -135,6 +143,11 @@ test "dispatcher handles version, help, subcommand help, and unknown command" {
     const c_ver = try run(gpa, io, &.{ "echo", "version" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, c_ver);
     try std.testing.expectEqualStrings("echo 1.0.0 (trace format 1.0)\n", out_buf.written());
+
+    out_buf.clearRetainingCapacity();
+    const c_help_view = try run(gpa, io, &.{ "echo", "help", "view" }, "1.0.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_help_view);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo view") != null);
 
     out_buf.clearRetainingCapacity();
     const c_help = try run(gpa, io, &.{ "echo", "help", "record" }, "1.0.0", &out_buf.writer, &err_buf.writer);
