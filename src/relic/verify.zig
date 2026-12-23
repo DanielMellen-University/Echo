@@ -27,14 +27,13 @@ pub fn validate(trace: *const format.Trace) !input.Digest {
     const result = required[1];
     const check = required[2];
     if (start.tick != record.input_tick or start.ordinal != 0 or start.class != .input or
-        start.payload.len != @sizeOf(input.Digest) or
         result.tick != record.result_tick or result.ordinal != 0 or result.class != .observation or
         check.tick != record.result_tick or check.ordinal != 1 or check.class != .checkpoint or
         check.payload.len != @sizeOf(input.Digest))
         return error.MalformedRelicTrace;
     _ = try observation.Output.decode(result.payload);
-    const fingerprint = start.payload[0..@sizeOf(input.Digest)].*;
-    const expected = record.checkpoint(fingerprint, result.payload);
+    const fingerprint = try input.validatePayload(start.payload);
+    const expected = record.checkpoint(start.payload, result.payload);
     if (!std.mem.eql(u8, &expected, check.payload)) return error.RelicCheckpointMismatch;
     return fingerprint;
 }
@@ -66,7 +65,7 @@ test "decode enforces Relic header and both ticks before accepting a fingerprint
 }
 
 /// Only an explicitly selected, byte-matching local program may be run.
-/// A trace contains no executable, path, source, or command-line switches.
+/// A trace contains no executable path or source text.
 pub fn requireSource(trace: *const format.Trace, source: []const u8) !input.Digest {
     const expected = try validate(trace);
     const actual = try input.fingerprint(source);
@@ -86,4 +85,42 @@ test "replay refuses a different local source before running it" {
     defer t.deinit(gpa);
     _ = try requireSource(&t, source);
     try std.testing.expectError(error.RelicSourceMismatch, requireSource(&t, "print(41)"));
+}
+
+/// A recording does not authorize execution. Match independently supplied inputs,
+/// then the caller can run only its own local program, arguments, and stdin.
+pub fn requireInvocation(
+    gpa: std.mem.Allocator,
+    trace: *const format.Trace,
+    source: []const u8,
+    invocation: input.Invocation,
+) !input.Digest {
+    const digest = try requireSource(trace, source);
+    const payload = try input.encode(gpa, digest, invocation);
+    defer gpa.free(payload);
+    for (trace.events.items) |entry| {
+        if (entry.event.isOptional()) continue;
+        if (!std.mem.eql(u8, entry.event.payload, payload)) return error.RelicInvocationMismatch;
+        return digest;
+    }
+    return error.MalformedRelicTrace;
+}
+
+test "RELIC replay does not adopt trace-supplied arguments or stdin" {
+    const gpa = std.testing.allocator;
+    const source = "print(42)";
+    const invocation: input.Invocation = .{ .args = &.{"--literal"}, .stdin = "one\n" };
+    var rec = try record.makeInvocation(gpa, try input.fingerprint(source), invocation, .{
+        .exit_code = 0,
+        .stdout = "42\n",
+        .stderr = "",
+    });
+    defer rec.deinit();
+    const data = try record.encode(gpa, rec, 2);
+    defer gpa.free(data);
+    var trace = try format.read(gpa, data);
+    defer trace.deinit(gpa);
+    _ = try requireInvocation(gpa, &trace, source, invocation);
+    try std.testing.expectError(error.RelicInvocationMismatch, requireInvocation(gpa, &trace, source, .{ .args = &.{"--different"}, .stdin = invocation.stdin }));
+    try std.testing.expectError(error.RelicInvocationMismatch, requireInvocation(gpa, &trace, source, .{ .args = invocation.args }));
 }
