@@ -26,6 +26,9 @@ jobs:
         run: zig build
       - name: Test
         run: zig build test --summary all
+      - name: Bounded trace reader fuzz corpus (EC-008)
+        timeout-minutes: 3
+        run: zig build fuzz-traces --summary all
       - name: Run the CLI
         shell: bash
         run: |
