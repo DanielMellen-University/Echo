@@ -42,29 +42,25 @@ const Harness = struct {
     }
 
     fn check(self: Harness, bytes: []const u8, status: ?format.Status) !void {
-        if (bytes.len > max_fixture_bytes) return error.OverBudgetCase;
-        var budget = std.heap.FixedBufferAllocator.init(self.backing);
-        const ally = budget.allocator();
-        var trace = try format.read(ally, bytes);
-        defer trace.deinit(ally);
-        if (status) |expected| try std.testing.expectEqual(expected, trace.status);
-        try checkClassification(bytes.len, &trace);
-        try checkChunkBoundaries(bytes, &trace);
-        try checkEventBoundaries(bytes, &trace);
-        try checkTallyAndOrder(&trace);
+        const found = try self.inspect(bytes);
+        if (status) |expected| try std.testing.expectEqual(expected, found);
     }
 
     fn checkStatusNotComplete(self: Harness, bytes: []const u8) !void {
+        try std.testing.expect(try self.inspect(bytes) != .complete);
+    }
+
+    fn inspect(self: Harness, bytes: []const u8) !format.Status {
         if (bytes.len > max_fixture_bytes) return error.OverBudgetCase;
         var budget = std.heap.FixedBufferAllocator.init(self.backing);
         const ally = budget.allocator();
         var trace = try format.read(ally, bytes);
         defer trace.deinit(ally);
-        try std.testing.expect(trace.status != .complete);
         try checkClassification(bytes.len, &trace);
         try checkChunkBoundaries(bytes, &trace);
         try checkEventBoundaries(bytes, &trace);
         try checkTallyAndOrder(&trace);
+        return trace.status;
     }
 };
 
@@ -460,6 +456,22 @@ test "the public index projects only the verified corpus chunks" {
             defer ally.free(encoded);
             try checkIndexProjection(encoded);
             try checkIndexProjection(encoded[0 .. encoded.len - 1]);
+        }
+    }
+}
+
+test "all five mutation sequences are deterministic for a fixed seed" {
+    const input = "plain synthetic sample";
+    var a: [64]u8 = undefined;
+    var b: [64]u8 = undefined;
+    for ([_]Mutation{ .sparse, .delete_span, .insert_span, .repeat_span, .replace_span }) |kind| {
+        var left = echo.SplitMix64.init(fixed_seed);
+        var right = echo.SplitMix64.init(fixed_seed);
+        for (0..mutation_rounds) |_| {
+            const l = mutate(&a, input, kind, &left);
+            const r = mutate(&b, input, kind, &right);
+            try std.testing.expectEqualSlices(u8, l, r);
+            try std.testing.expectEqual(left.state, right.state);
         }
     }
 }
