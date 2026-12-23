@@ -47,6 +47,10 @@ def main():
                    *command, *args, message=b"program_exit: 7")
             result = invoke(echo, cwd, "replay", f"capture-{major}.echo",
                             "--transcript", "-", *command, *args)
+            streamed = invoke(echo, cwd, "replay", f"capture-{major}.echo",
+                              "--stream", "--transcript", "-", *command, *args)
+            assert streamed.stdout == result.stdout, (streamed.stdout, result.stdout)
+            assert streamed.stderr == result.stderr, (streamed.stderr, result.stderr)
             # The canonical transcript hex encodes the observation bytes.
             expected_output = b"--literal two words 0\nalpha\nbeta\n"
             assert expected_output.hex().encode() in result.stdout, result.stdout
@@ -71,6 +75,12 @@ def main():
                expected=1, message=b"arguments or stdin do not match")
         invoke(echo, cwd, "replay", "capture-1.echo", expected=2,
                message=b"provide --relic")
+        invoke(echo, cwd, "replay", "capture-1.echo", "--stream", "--relic", missing,
+               "--program", "other.relic", "--stdin", "input.txt", *args,
+               expected=1, message=b"source does not match")
+        invoke(echo, cwd, "replay", "capture-2.echo", "--stream", "--relic", missing,
+               "--program", "app.relic", "--stdin", "other.txt", *args,
+               expected=1, message=b"stdin do not match")
         invoke(echo, cwd, "record", "--out", "missing.echo", "--demo", "relic",
                "--relic", missing, "--program", "app.relic",
                expected=5, message=b"cannot run the Relic executable")
