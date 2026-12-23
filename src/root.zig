@@ -12,6 +12,7 @@ pub const float = @import("float.zig");
 pub const crc32c = @import("crc32c.zig");
 pub const format = @import("format.zig");
 pub const jobqueue = @import("jobqueue.zig");
+pub const orbit = @import("orbit.zig");
 pub const replay = @import("replay.zig");
 pub const cli = @import("cli.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
@@ -27,6 +28,7 @@ test {
     _ = crc32c;
     _ = format;
     _ = jobqueue;
+    _ = orbit;
     _ = replay;
     _ = cli;
 }
