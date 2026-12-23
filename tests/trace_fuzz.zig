@@ -294,6 +294,7 @@ const Mutation = enum {
     sparse,
     delete_span,
     insert_span,
+    repeat_span,
 };
 
 const mutation_rounds = 32;
@@ -311,6 +312,7 @@ fn mutate(dst: []u8, bytes: []const u8, kind: Mutation, rng: *echo.SplitMix64) [
         .sparse => sparse(dst[0..bytes.len], rng),
         .delete_span => removeSpan(dst, bytes, rng),
         .insert_span => insertSpan(dst, bytes, rng),
+        .repeat_span => repeatSpan(dst, bytes, rng),
     };
 }
 
@@ -378,4 +380,19 @@ fn insertSpan(dst: []u8, bytes: []const u8, rng: *echo.SplitMix64) []const u8 {
 
 test "seeded insertion stays within the case buffer budget" {
     try runMutationMatrix(.insert_span);
+}
+
+fn repeatSpan(dst: []u8, bytes: []const u8, rng: *echo.SplitMix64) []const u8 {
+    const available = @min(16, dst.len - bytes.len);
+    if (bytes.len == 0 or available == 0) return dst[0..bytes.len];
+    const start = choose(rng, bytes.len);
+    const count = 1 + choose(rng, @min(available, bytes.len - start));
+    const end = start + count;
+    @memcpy(dst[end .. end + count], bytes[start..end]);
+    @memcpy(dst[end + count ..][0 .. bytes.len - end], bytes[end..]);
+    return dst[0 .. bytes.len + count];
+}
+
+test "seeded repeated spans do not expose unchecked events" {
+    try runMutationMatrix(.repeat_span);
 }
