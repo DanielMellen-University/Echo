@@ -179,8 +179,10 @@
       appendFact(facts, "Chunks", data.chunks);
       appendFact(facts, "Events", data.events);
       appendFact(facts, "Checkpoints", data.checkpoints);
-      if (data.digest_status !== "none") appendFact(facts, "File digest", "SHA-256 " + data.digest_status + (data.digest ? " " + data.digest : ""));
-      if (data.compression === "deflate") appendFact(facts, "Event offsets", "Decompressed trace coordinates");
+      appendFact(facts, "File digest", data.digest_status === "none" ? "Not present" :
+        "SHA-256 " + data.digest_status + (data.digest ? " " + data.digest : ""));
+      appendFact(facts, "Event offsets", data.compression === "deflate" ?
+        "Decompressed trace coordinates" : "File byte coordinates");
     }
 
     async function select(file) {

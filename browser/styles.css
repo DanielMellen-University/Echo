@@ -15,9 +15,9 @@
 }
 * { box-sizing: border-box; }
 body { max-width: 94rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3.5rem); }
-header { max-width: 44rem; margin-bottom: 2rem; }
+header { max-width: 44rem; margin-bottom: 1.4rem; }
 .eyebrow { color: var(--mint); font-weight: 700; font-size: .76rem; letter-spacing: .15em; }
-h1 { margin: .15rem 0 .45rem; line-height: 1.13; font-size: clamp(2rem, 5vw, 3.4rem); letter-spacing: -.045em; }
+h1 { margin: .15rem 0 .45rem; line-height: 1.13; font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -.045em; }
 h2 { margin: 0 0 .75rem; font-size: 1.2rem; }
 p { margin: .4rem 0 .8rem; }
 header p:not(.eyebrow), #boot { color: var(--subtle); }

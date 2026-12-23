@@ -25,7 +25,7 @@ try {
   const launch = { headless: true };
   if (process.env.ECHO_CHROMIUM_EXECUTABLE) launch.executablePath = process.env.ECHO_CHROMIUM_EXECUTABLE;
   browser = await chromium.launch(launch);
-  const context = await browser.newContext({ offline: true, viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({ offline: true, viewport: { width: 1440, height: 1200 } });
   const page = await context.newPage();
   const network = [];
   const errors = [];
@@ -50,7 +50,10 @@ try {
   await page.waitForFunction(() => document.querySelector('#left-events tr.mismatch[data-tick="6"]') &&
     document.querySelector('#right-events tr.mismatch[data-tick="6"]'));
   if (process.env.ECHO_BROWSER_SCREENSHOT) {
-    await page.evaluate(() => document.querySelector("#left-name").textContent = "baseline.echo (synthetic fixture)");
+    await page.locator("#left-file").setInputFiles(clean);
+    await page.locator("#compare").click();
+    await page.waitForFunction(() => document.querySelector('#left-events tr.mismatch[data-tick="6"]') &&
+      document.querySelector('#right-events tr.mismatch[data-tick="6"]'));
     await page.screenshot({ path: process.env.ECHO_BROWSER_SCREENSHOT });
   }
 
