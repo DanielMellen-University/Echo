@@ -22,13 +22,27 @@ const seeds = [_]Seed{
     .{ .path = "fixtures/duplicate-ordinal.echo", .status = .corrupt },
 };
 
+const max_reader_memory = 2 * 1024 * 1024;
+
+fn expectBoundedRead(bytes: []const u8, status: ?format.Status) !void {
+    if (bytes.len > max_fixture_bytes) return error.OverBudgetCase;
+    const heap = std.testing.allocator;
+    const backing = try heap.alloc(u8, max_reader_memory);
+    defer heap.free(backing);
+    var budget = std.heap.FixedBufferAllocator.init(backing);
+    const ally = budget.allocator();
+    var trace = try format.read(ally, bytes);
+    defer trace.deinit(ally);
+    if (status) |expected| try std.testing.expectEqual(expected, trace.status);
+}
+
 test "v1 corpus preserves the documented fixture classifications" {
     const ally = std.testing.allocator;
     for (seeds) |seed| {
         errdefer std.debug.print("v1 seed: {s}\n", .{seed.path});
         const bytes = try loadFixture(seed.path);
         defer ally.free(bytes);
-        if (bytes.len > max_fixture_bytes) return error.OverBudgetFixture;
+        try expectBoundedRead(bytes, seed.status);
         var trace = try format.read(ally, bytes);
         defer trace.deinit(ally);
         try std.testing.expectEqual(seed.status, trace.status);
@@ -46,7 +60,7 @@ test "derive equivalent v2 corpus seeds from valid repository fixtures" {
         if (bytes.len > max_fixture_bytes) return error.OverBudgetFixture;
         const packed_bytes = try format.container.encodeV2(ally, bytes);
         defer ally.free(packed_bytes);
-        if (packed_bytes.len > max_fixture_bytes) return error.OverBudgetFixture;
+        try expectBoundedRead(packed_bytes, seed.status);
         var trace = try format.read(ally, packed_bytes);
         defer trace.deinit(ally);
         try std.testing.expectEqual(format.Status.complete, trace.status);
