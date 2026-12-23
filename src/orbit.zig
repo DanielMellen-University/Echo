@@ -362,3 +362,73 @@ test "a tick applies impulses, integrates, observes, and checkpoints" {
     const bad = Impulse{ .body = 9, .dvx = 0.0, .dvy = 0.0, .tick = 2 };
     try std.testing.expectError(error.BadInput, sim.step(&.{bad}, &out2));
 }
+
+pub const RecordOptions = struct {
+    seed: u64,
+    ticks: u32,
+    bodies: u32,
+    /// Tick where the recorded impulse is applied with the opposite sign,
+    /// the controlled divergence of the orbit demo. Null for a clean run.
+    reverse_impulse_at: ?u64 = null,
+};
+
+/// Runs the orbit demo from its seed and records every event. The impulse
+/// schedule comes from a second SplitMix64 stream seeded from the run seed:
+/// each tick has a one in four chance of an impulse to a drawn body, with
+/// components that are multiples of 1/512. Replay does not redraw the
+/// schedule; it takes the impulses from the recorded input events.
+pub fn record(gpa: std.mem.Allocator, options: RecordOptions) !Recording {
+    if (options.ticks == 0) return error.NoTicks;
+    const s = try setup(gpa, options.seed, options.bodies);
+    defer gpa.free(s.bodies);
+    var sim = Sim.init(options.seed, s.rng_state, s.bodies);
+    var out = Recording.init(gpa);
+    errdefer out.deinit();
+    const setup_input = SetupInput{ .bodies = options.bodies, .ticks = options.ticks };
+    try out.add(.input, 0, &setup_input.encode());
+    var schedule = SplitMix64.init(options.seed ^ 0x6f726269742e696d);
+    var clock = replay.VirtualClock.init(options.ticks);
+    while (clock.next()) |tick| {
+        var impulses: [1]Impulse = undefined;
+        var n: usize = 0;
+        if (schedule.bounded(4) == 0) {
+            var im = Impulse{
+                .body = schedule.bounded(options.bodies),
+                .dvx = @as(f64, @floatFromInt(@as(i64, schedule.bounded(129)) - 64)) / 512.0,
+                .dvy = @as(f64, @floatFromInt(@as(i64, schedule.bounded(129)) - 64)) / 512.0,
+                .tick = tick,
+            };
+            if (options.reverse_impulse_at) |t| {
+                if (t == tick) {
+                    im.dvx = -im.dvx;
+                    im.dvy = -im.dvy;
+                }
+            }
+            impulses[0] = im;
+            n = 1;
+        }
+        try sim.step(impulses[0..n], &out);
+    }
+    return out;
+}
+
+test "record emits a setup input and a checkpoint every tick" {
+    const gpa = std.testing.allocator;
+    var rec = try record(gpa, .{ .seed = 6, .ticks = 12, .bodies = 8 });
+    defer rec.deinit();
+    var checkpoints: usize = 0;
+    for (rec.items()) |r| {
+        if (r.class == .checkpoint) checkpoints += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 12), checkpoints);
+    try std.testing.expectEqual(format.Class.input, rec.items()[0].class);
+    const s = try SetupInput.decode(rec.items()[0].payload);
+    try std.testing.expectEqual(@as(u32, 8), s.bodies);
+    try std.testing.expectEqual(@as(u64, 12), s.ticks);
+    // Recording again gives the identical run, float checkpoints included.
+    var again = try record(gpa, .{ .seed = 6, .ticks = 12, .bodies = 8 });
+    defer again.deinit();
+    try std.testing.expectEqual(rec.items().len, again.items().len);
+    for (rec.items(), again.items()) |a, b| try std.testing.expect(a.eql(b));
+    try std.testing.expectError(error.NoTicks, record(gpa, .{ .seed = 6, .ticks = 0, .bodies = 8 }));
+}
