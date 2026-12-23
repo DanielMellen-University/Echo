@@ -21,7 +21,7 @@ jobs:
         with:
           version: 0.17.1
       - name: Check formatting
-        run: zig fmt --check build.zig src tests
+        run: zig fmt --check build.zig build.zig.zon src tests tools/build_browser.zig
       - name: Build
         run: zig build
       - name: Test
@@ -34,6 +34,15 @@ jobs:
         run: |
           ./zig-out/bin/echo version
           ./zig-out/bin/echo help
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build offline browser viewer
+        run: zig build browser --summary all
+      - name: Test offline browser reader
+        run: node --test tests/browser_test.mjs
+      - name: Test static browser asset packer
+        run: zig test tools/build_browser.zig
       - name: Read the pinned Relic revision
         id: relic-pin
         shell: bash
