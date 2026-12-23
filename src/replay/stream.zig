@@ -169,3 +169,110 @@ test "stream matcher keeps only first tick details and skips extensions" {
     try std.testing.expectEqualStrings("expected", mismatch.expected_checkpoint.?);
     try std.testing.expectEqual(actual, mismatch.actual_checkpoint.?);
 }
+
+pub const Options = struct {
+    reverse_tie_at: ?u64 = null,
+    /// A simulation can accumulate live state independently of trace
+    /// length. Keep the opt-in bounded replay predictable even then.
+    max_waiting_jobs: usize = 256 * 1024,
+};
+
+pub const Result = struct {
+    records: u64 = 0,
+    final_checkpoint: ?jobqueue.Digest = null,
+    mismatch: ?Mismatch = null,
+
+    pub fn deinit(self: *Result, gpa: std.mem.Allocator) void {
+        if (self.mismatch) |m| if (m.expected_checkpoint) |checkpoint| gpa.free(checkpoint);
+        self.* = undefined;
+    }
+};
+
+/// The two cursors advance independently over the same source. One feeds
+/// arrivals directly into the simulator; the other matches generated
+/// records without retaining a tick, recording, or transcript.
+pub fn verify(gpa: std.mem.Allocator, src: Source, prepared: Prepared, options: Options) !Result {
+    const trace = prepared.summary;
+    if (trace.status != .complete) return error.TraceNotComplete;
+    const h = trace.header orelse return error.TraceNotComplete;
+    if (h.schema_id != jobqueue.schema_id or h.schema_version != jobqueue.schema_version) return error.SchemaMismatch;
+    if (trace.tally.finalTick() >= std.math.maxInt(u32)) return error.TooLarge;
+    const ticks: u32 = @intCast(trace.tally.finalTick() + 1);
+    const count = std.math.cast(u32, trace.tally.inputs) orelse return error.TooLarge;
+    if (prepared.malformed_input) return error.BadInput;
+
+    var arrivals_body: io_stream.BodyReader = undefined;
+    var arrivals_scanner = prepared.plan.scanner(gpa, arrivals_body.init(src, prepared.plan));
+    defer arrivals_scanner.deinit();
+    var arrivals = io_stream.EventCursor{ .scanner = &arrivals_scanner };
+    var next = try nextInput(&arrivals);
+
+    var expected_body: io_stream.BodyReader = undefined;
+    var expected_scanner = prepared.plan.scanner(gpa, expected_body.init(src, prepared.plan));
+    defer expected_scanner.deinit();
+    var expected = io_stream.EventCursor{ .scanner = &expected_scanner };
+    var matcher = Matcher{ .gpa = gpa, .expected = &expected };
+    defer matcher.deinit();
+    var sim = jobqueue.Sim.init(h.seed, try jobqueue.setupState(h.seed, ticks, count), options.reverse_tie_at);
+    defer sim.deinit(gpa);
+
+    var result = Result{};
+    errdefer result.deinit(gpa);
+    var tick: u64 = 0;
+    while (tick < ticks) : (tick += 1) {
+        matcher.start(tick);
+        while (next) |a| {
+            if (a.tick != tick) break;
+            if (sim.state.queue.items.len >= options.max_waiting_jobs) return error.TooLarge;
+            try sim.acceptArrival(gpa, a, &matcher);
+            next = try nextInput(&arrivals);
+        }
+        try sim.finishTick(&matcher);
+        const mismatch = try matcher.finish();
+        result.records += matcher.actual_count;
+        result.final_checkpoint = matcher.actual_digest;
+        if (mismatch) |m| {
+            result.mismatch = m;
+            break;
+        }
+    }
+    return result;
+}
+
+fn nextInput(cursor: *io_stream.EventCursor) !?jobqueue.Arrival {
+    while (try cursor.next()) |r| {
+        if (r.event.class == .input) return try jobqueue.Arrival.decode(r.event.payload);
+    }
+    if (cursor.scanner.trace.status != .complete) return error.ReadFailed;
+    return null;
+}
+
+test "bounded replay reproduces legacy match and tick-six divergence" {
+    const gpa = std.testing.allocator;
+    const baseline = @import("run.zig");
+    var recorded = try baseline.record(gpa, .{ .seed = 6, .ticks = 12, .jobs = 8 });
+    defer recorded.deinit();
+    for ([_]u16{ 1, 2 }) |version| {
+        const data = try baseline.encodeVersion(gpa, recorded, 6, version);
+        defer gpa.free(data);
+        const mem = format.source.Memory{ .data = data, .max_read = 17 };
+        const prep = try prepare(gpa, mem.source());
+        var same = try verify(gpa, mem.source(), prep, .{});
+        defer same.deinit(gpa);
+        try std.testing.expect(same.mismatch == null);
+        try std.testing.expectEqual(recorded.items().len, same.records);
+        var diverged = try verify(gpa, mem.source(), prep, .{ .reverse_tie_at = 6 });
+        defer diverged.deinit(gpa);
+        var trace = try format.read(gpa, data);
+        defer trace.deinit(gpa);
+        var legacy = try baseline.verify(gpa, &trace, .{ .reverse_tie_at = 6 });
+        defer legacy.deinit();
+        const expected = legacy.mismatch().?;
+        const actual = diverged.mismatch.?;
+        try std.testing.expectEqual(expected.tick, actual.tick);
+        try std.testing.expectEqual(expected.expected.len, actual.expected_records);
+        try std.testing.expectEqual(expected.actual.len, actual.actual_records);
+        try std.testing.expectEqualSlices(u8, expected.expectedCheckpoint().?, actual.expected_checkpoint.?);
+        try std.testing.expectEqualSlices(u8, expected.actualCheckpoint().?, &actual.actual_checkpoint.?);
+    }
+}
