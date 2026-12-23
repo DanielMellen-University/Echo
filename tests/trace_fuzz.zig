@@ -34,6 +34,22 @@ fn expectBoundedRead(bytes: []const u8, status: ?format.Status) !void {
     var trace = try format.read(ally, bytes);
     defer trace.deinit(ally);
     if (status) |expected| try std.testing.expectEqual(expected, trace.status);
+    try checkClassification(bytes.len, &trace);
+}
+
+fn checkClassification(file_len: usize, trace: *const format.Trace) !void {
+    const logical_len = if (trace.owned) |decoded| decoded.len else file_len;
+    if (trace.status == .complete) {
+        try std.testing.expectEqual(format.Reason.none, trace.reason);
+        try std.testing.expectEqual(@as(?usize, null), trace.first_bad_offset);
+        try std.testing.expectEqual(file_len, trace.verified_end_offset);
+        try std.testing.expect(trace.header != null and trace.terminal != null);
+    } else {
+        try std.testing.expect(trace.reason != .none);
+        try std.testing.expect(trace.first_bad_offset != null);
+        try std.testing.expect(trace.first_bad_offset.? <= logical_len);
+        try std.testing.expect(trace.verified_end_offset <= logical_len);
+    }
 }
 
 test "v1 corpus preserves the documented fixture classifications" {
