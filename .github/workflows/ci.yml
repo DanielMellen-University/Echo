@@ -31,3 +31,33 @@ jobs:
         run: |
           ./zig-out/bin/echo version
           ./zig-out/bin/echo help
+      - name: Read the pinned Relic revision
+        id: relic-pin
+        shell: bash
+        run: |
+          sha=$(sed -n '2p' src/relic/PIN)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Check out the pinned Relic source
+        uses: actions/checkout@v4
+        with:
+          repository: DanielMellen-University/Relic
+          ref: ${{ steps.relic-pin.outputs.sha }}
+          path: .ci-relic
+          persist-credentials: false
+      - name: Build the pinned Relic host
+        shell: bash
+        env:
+          EXPECTED_RELIC_SHA: ${{ steps.relic-pin.outputs.sha }}
+        run: |
+          test "$(git -C .ci-relic rev-parse HEAD)" = "$EXPECTED_RELIC_SHA"
+          cmake -S .ci-relic -B .ci-relic-build -DRELIC_BUILD_HOST=ON -DRELIC_C_RUNTIME=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build .ci-relic-build --target relic --config Release --parallel 2
+      - name: Record, replay and compare with the actual Relic host
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python tests/relic_cli_smoke.py zig-out/bin/echo.exe .ci-relic-build/Release/relic.exe
+          else
+            python3 tests/relic_cli_smoke.py zig-out/bin/echo .ci-relic-build/relic
+          fi
