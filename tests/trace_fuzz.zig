@@ -214,3 +214,44 @@ test "v2 strict prefixes never verify as a complete trace" {
         }
     }
 }
+
+const Corpus = struct {
+    bytes: []const u8,
+    owned: ?[]u8,
+
+    fn init(source: []const u8, major: u16) !Corpus {
+        if (major == 1) return .{ .bytes = source, .owned = null };
+        const encoded = try format.container.encodeV2(std.testing.allocator, source);
+        return .{ .bytes = encoded, .owned = encoded };
+    }
+
+    fn deinit(self: Corpus) void {
+        if (self.owned) |encoded| std.testing.allocator.free(encoded);
+    }
+};
+
+test "complete seeds reject single-bit corruption in both containers" {
+    const ally = std.testing.allocator;
+    var harness = try Harness.init();
+    defer harness.deinit();
+    for (seeds) |seed| {
+        if (seed.status != .complete) continue;
+        const bytes = try loadFixture(seed.path);
+        defer ally.free(bytes);
+        for ([_]u16{ 1, 2 }) |major| {
+            const corpus = try Corpus.init(bytes, major);
+            defer corpus.deinit();
+            const copy = try ally.dupe(u8, corpus.bytes);
+            defer ally.free(copy);
+            // The format reserves some v1 header fields without validating
+            // them. This operation stays in the framed chunk data for v1.
+            const first: usize = if (major == 1) format.layout.file_header_len else 0;
+            for (first..copy.len) |offset| {
+                errdefer std.debug.print("bit flip: {s} v{d} offset={d}\n", .{ seed.path, major, offset });
+                copy[offset] ^= 1;
+                try harness.checkStatusNotComplete(copy);
+                copy[offset] ^= 1;
+            }
+        }
+    }
+}
