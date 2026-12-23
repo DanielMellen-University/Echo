@@ -26,6 +26,17 @@
       <p class="filename" id="left-name"></p>
       <p id="left-status" class="file-status" role="status">No trace selected.</p>
       <dl id="left-summary" class="trace-summary"></dl>
+      <nav class="pagination" aria-label="left event pages">
+        <button id="left-prev" type="button" disabled>Previous</button>
+        <span id="left-range" role="status">No events</span>
+        <button id="left-next" type="button" disabled>Next</button>
+      </nav>
+      <div class="event-scroll" tabindex="0" aria-label="left events">
+        <table class="events">
+          <thead><tr><th scope="col">Tick</th><th scope="col">Ordinal</th><th scope="col">Event</th><th scope="col">Payload (hex)</th></tr></thead>
+          <tbody id="left-events"></tbody>
+        </table>
+      </div>
     </section>
     <section class="trace-panel" id="right-panel" aria-labelledby="right-title">
       <h2 id="right-title">Comparison</h2>
@@ -37,6 +48,17 @@
       <p class="filename" id="right-name"></p>
       <p id="right-status" class="file-status" role="status">No trace selected.</p>
       <dl id="right-summary" class="trace-summary"></dl>
+      <nav class="pagination" aria-label="right event pages">
+        <button id="right-prev" type="button" disabled>Previous</button>
+        <span id="right-range" role="status">No events</span>
+        <button id="right-next" type="button" disabled>Next</button>
+      </nav>
+      <div class="event-scroll" tabindex="0" aria-label="right events">
+        <table class="events">
+          <thead><tr><th scope="col">Tick</th><th scope="col">Ordinal</th><th scope="col">Event</th><th scope="col">Payload (hex)</th></tr></thead>
+          <tbody id="right-events"></tbody>
+        </table>
+      </div>
     </section>
     </div>
   </main>

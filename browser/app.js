@@ -64,13 +64,86 @@
     list.append(term, definition);
   }
 
-  function makePanel(name, slot, reader, maxBytes) {
+  function makePanel(name, slot, reader, limits, onChange = () => {}) {
     const input = element(name + "-file");
     const clear = element(name + "-clear");
     const status = element(name + "-status");
     const filename = element(name + "-name");
     const facts = element(name + "-summary");
+    const rows = element(name + "-events");
+    const previous = element(name + "-prev");
+    const next = element(name + "-next");
+    const range = element(name + "-range");
+    const pageSize = limits.pageSize;
     let serial = 0;
+    let pageSerial = 0;
+    let summary = null;
+    let pageStart = 0;
+    let highlight = null;
+
+    function markRows() {
+      for (const row of rows.children) {
+        row.classList.toggle("mismatch", highlight !== null && row.dataset.tick === highlight);
+      }
+    }
+
+    function renderEvents(events) {
+      const fragment = document.createDocumentFragment();
+      for (const event of events) {
+        const row = document.createElement("tr");
+        row.dataset.tick = event.tick;
+        if (event.class === "checkpoint") row.classList.add("checkpoint");
+        const values = [
+          event.tick,
+          event.ordinal,
+          event.class + (event.optional ? " (optional)" : ""),
+          event.preview || "(empty)",
+        ];
+        for (let i = 0; i < values.length; i++) {
+          const cell = document.createElement("td");
+          cell.textContent = String(values[i]);
+          if (i === 3) {
+            cell.className = "hex";
+            if (event.payload_bytes * 2 > event.preview.length) {
+              const cut = document.createElement("small");
+              cut.textContent = " … " + event.payload_bytes + " bytes";
+              cell.append(cut);
+            }
+          }
+          row.append(cell);
+        }
+        row.title = "Chunk " + event.chunk + ", offset " + event.offset;
+        fragment.append(row);
+      }
+      rows.replaceChildren(fragment);
+      markRows();
+    }
+
+    async function show(index) {
+      const active = serial;
+      const page = ++pageSerial;
+      if (!summary || !summary.events) return;
+      const start = Math.floor(Math.max(0, Math.min(index, summary.events - 1)) / pageSize) * pageSize;
+      previous.disabled = true;
+      next.disabled = true;
+      range.textContent = "Reading event page…";
+      try {
+        const result = await reader.send("page", { slot, start });
+        if (active !== serial || page !== pageSerial) return;
+        if (!Array.isArray(result)) throw new Error(messages[result.error_code] || "Could not decode this event page.");
+        renderEvents(result);
+        pageStart = start;
+        range.textContent = (start + 1) + "–" + (start + result.length) + " of " + summary.events;
+      } catch (error) {
+        if (active !== serial || page !== pageSerial) return;
+        range.textContent = error.message;
+      } finally {
+        if (active === serial && page === pageSerial) {
+          previous.disabled = pageStart === 0;
+          next.disabled = pageStart + pageSize >= summary.events;
+        }
+      }
+    }
 
     function setSummary(data) {
       const labels = {
@@ -96,6 +169,14 @@
     async function select(file) {
       const active = ++serial;
       facts.replaceChildren();
+      rows.replaceChildren();
+      summary = null;
+      pageStart = 0;
+      highlight = null;
+      previous.disabled = true;
+      next.disabled = true;
+      range.textContent = "No events";
+      onChange();
       filename.textContent = file ? file.name : "";
       clear.disabled = !file;
       status.dataset.state = "";
@@ -103,7 +184,7 @@
       try {
         await reader.send("clear", { slot });
         if (!file || active !== serial) return;
-        if (file.size > maxBytes) {
+        if (file.size > limits.maxFileBytes) {
           status.textContent = messages.file_too_large;
           status.dataset.state = "corrupt";
           return;
@@ -113,7 +194,10 @@
         const data = await reader.send("load", { slot, bytes }, [bytes]);
         if (active !== serial) return;
         if (data.error_code) throw new Error(messages[data.error_code] || "The reader rejected this file.");
+        summary = data;
         setSummary(data);
+        onChange();
+        await show(0);
       } catch (error) {
         if (active !== serial) return;
         status.textContent = error.message || "Could not read this file.";
@@ -122,11 +206,22 @@
     }
 
     input.disabled = false;
+    previous.addEventListener("click", () => void show(pageStart - pageSize));
+    next.addEventListener("click", () => void show(pageStart + pageSize));
     input.addEventListener("change", () => void select(input.files[0]));
     clear.addEventListener("click", () => {
       input.value = "";
       void select(null);
     });
+    return {
+      isComplete: () => summary?.status === "complete",
+      hasTrace: () => summary !== null,
+      jump: show,
+      highlight(tick) {
+        highlight = tick;
+        markRows();
+      },
+    };
   }
 
   async function start() {
@@ -134,8 +229,8 @@
       const reader = createWorker();
       const limits = await reader.init;
       boot.textContent = "Reader ready. Choose a trace to inspect.";
-      makePanel("left", 0, reader, limits.maxFileBytes);
-      makePanel("right", 1, reader, limits.maxFileBytes);
+      makePanel("left", 0, reader, limits);
+      makePanel("right", 1, reader, limits);
     } catch (error) {
       boot.textContent = error.message || "Could not start the offline reader.";
     }
