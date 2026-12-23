@@ -301,3 +301,64 @@ test "canonical state carries floats in canonical encoding" {
     bodies[0].x = 1.0 + 0.00390625;
     try std.testing.expect(!std.mem.eql(u8, &want, &s.digest()));
 }
+
+pub const Sim = struct {
+    state: State,
+
+    pub fn init(seed: u64, rng_state: u64, bodies: []Body) Sim {
+        return .{ .state = .{ .seed = seed, .rng_state = rng_state, .bodies = bodies } };
+    }
+
+    /// Runs the tick the virtual clock points at. impulses are the tick's
+    /// inputs in order. Each record goes to out.add(class, tick, payload):
+    /// the impulses, the fastest-body observation, then the checkpoint.
+    /// A body that stops being finite is an error, never a checkpoint.
+    pub fn step(self: *Sim, impulses: []const Impulse, out: anytype) !void {
+        const s = &self.state;
+        const tick = s.clock;
+        for (impulses) |im| {
+            if (im.tick != tick or im.body >= s.bodies.len) return error.BadInput;
+            if (!float.isFinite64(im.dvx) or !float.isFinite64(im.dvy)) return error.BadInput;
+            s.bodies[im.body].vx += im.dvx;
+            s.bodies[im.body].vy += im.dvy;
+            try out.add(.input, tick, &im.encode());
+        }
+        for (s.bodies) |*b| {
+            b.vx += (-b.x * spring_k) * dt;
+            b.vy += (-b.y * spring_k) * dt;
+            b.x += b.vx * dt;
+            b.y += b.vy * dt;
+            if (!b.isFinite()) return error.NonFinite;
+        }
+        const fast = fastest(s.bodies);
+        const obs = Observation{ .body = @intCast(fast), .speed2 = s.bodies[fast].speed2() };
+        try out.add(.observation, tick, &obs.encode());
+        s.clock = try std.math.add(u64, tick, 1);
+        const d = s.digest();
+        try out.add(.checkpoint, tick, &d);
+    }
+};
+
+test "a tick applies impulses, integrates, observes, and checkpoints" {
+    const gpa = std.testing.allocator;
+    var bodies = [_]Body{.{ .x = 1.0, .y = 0.0, .vx = 0.0, .vy = 0.0 }};
+    var sim = Sim.init(6, 7, &bodies);
+    var out = Recording.init(gpa);
+    defer out.deinit();
+    try sim.step(&.{}, &out);
+    // vx = -(1/256)(1/16) and x moves by vx/16, all exact binary fractions.
+    try std.testing.expectEqual(@as(f64, -0.000244140625), bodies[0].vx);
+    try std.testing.expectEqual(@as(f64, 1.0 - 0.0000152587890625), bodies[0].x);
+    try std.testing.expectEqual(@as(usize, 2), out.items().len);
+    try std.testing.expectEqual(format.Class.observation, out.items()[0].class);
+    try std.testing.expectEqual(format.Class.checkpoint, out.items()[1].class);
+
+    var out2 = Recording.init(gpa);
+    defer out2.deinit();
+    const im = Impulse{ .body = 0, .dvx = 0.5, .dvy = 0.0, .tick = 1 };
+    try sim.step(&.{im}, &out2);
+    try std.testing.expectEqual(format.Class.input, out2.items()[0].class);
+    try std.testing.expectError(error.BadInput, sim.step(&.{im}, &out2));
+    const bad = Impulse{ .body = 9, .dvx = 0.0, .dvy = 0.0, .tick = 2 };
+    try std.testing.expectError(error.BadInput, sim.step(&.{bad}, &out2));
+}
