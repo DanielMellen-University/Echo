@@ -25,6 +25,7 @@ pub const relic_host = @import("relic/host.zig");
 pub const relic_snapshot = @import("relic/snapshot.zig");
 pub const viewer = @import("viewer.zig");
 pub const browser_model = @import("browser_model.zig");
+pub const bench = @import("bench.zig");
 pub const cli = @import("cli.zig");
 pub const SplitMix64 = splitmix64.SplitMix64;
 
@@ -43,6 +44,7 @@ test {
     _ = replay;
     _ = viewer;
     _ = browser_model;
+    _ = bench;
     _ = cli;
 }
 

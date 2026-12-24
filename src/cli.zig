@@ -15,6 +15,7 @@ pub const replay = @import("cli/replay.zig");
 pub const compare = @import("cli/compare.zig");
 pub const view = @import("cli/view.zig");
 pub const terminal = @import("cli/terminal.zig");
+pub const bench = @import("cli/bench.zig");
 
 pub const usage =
     \\Echo, a trace recorder, inspector, and deterministic replay tool.
@@ -27,6 +28,7 @@ pub const usage =
     \\  replay    Replay a trace on the virtual clock and verify checkpoints
     \\  compare   Compare two traces or canonical transcripts for divergence
     \\  view      List a trace by tick in the terminal, marking divergence
+    \\  bench     Measure record, replay, and compare throughput (report only)
     \\  version   Print the Echo version and the trace format version
     \\  help      Print this help or help for a command
     \\
@@ -57,6 +59,9 @@ pub fn printCommandHelp(cmd: []const u8, out: anytype, err: anytype) !u8 {
         return exit.ok;
     } else if (std.mem.eql(u8, cmd, "view")) {
         try out.writeAll(view.usage);
+        return exit.ok;
+    } else if (std.mem.eql(u8, cmd, "bench")) {
+        try out.writeAll(bench.usage);
         return exit.ok;
     }
     try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
@@ -155,6 +160,9 @@ fn dispatch(
     if (std.mem.eql(u8, cmd, "view")) {
         return view.runWithTerminal(gpa, io, rest, out, err, allow_interactive);
     }
+    if (std.mem.eql(u8, cmd, "bench")) {
+        return bench.run(gpa, io, rest, out, err);
+    }
 
     try err.print("echo: unknown command '{s}'\n\n{s}", .{ cmd, usage });
     return exit.usage;
@@ -176,6 +184,12 @@ test "dispatcher handles version, help, subcommand help, and unknown command" {
     const c_help_view = try run(gpa, io, &.{ "echo", "help", "view" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, c_help_view);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo view") != null);
+
+    out_buf.clearRetainingCapacity();
+    const c_help_bench = try run(gpa, io, &.{ "echo", "help", "bench" }, "1.0.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_help_bench);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo bench") != null);
+    try std.testing.expect(std.mem.indexOf(u8, usage, "bench     Measure record, replay, and compare throughput") != null);
 
     out_buf.clearRetainingCapacity();
     const c_help = try run(gpa, io, &.{ "echo", "help", "record" }, "1.0.0", &out_buf.writer, &err_buf.writer);

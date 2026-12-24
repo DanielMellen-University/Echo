@@ -61,6 +61,17 @@ pub fn build(b: *std.Build) void {
     const browser_step = b.step("browser", "Build the standalone offline browser trace viewer");
     browser_step.dependOn(&install_page.step);
 
+    // Replay speed benchmarks (EC-009): report-only. The CI test step
+    // prints bench lines via tests/bench_test.zig; this step is the
+    // ReleaseFast run for comparable numbers.
+    // Extra workload options pass through, e.g.
+    // `zig build bench -Doptimize=ReleaseFast -- --iterations 5`.
+    const bench_step = b.step("bench", "Run record, replay, and compare benchmarks (report only)");
+    const run_bench = b.addRunArtifact(exe);
+    run_bench.addArg("bench");
+    run_bench.addPassthruArgs();
+    bench_step.dependOn(&run_bench.step);
+
     const test_step = b.step("test", "Run tests");
 
     const mod_tests = b.addTest(.{ .root_module = mod });
@@ -135,6 +146,19 @@ pub fn build(b: *std.Build) void {
     run_cli_tests.setCwd(b.path("."));
     run_cli_tests.step.dependOn(b.getInstallStep());
     test_step.dependOn(&run_cli_tests.step);
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("tests/bench_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "echo", .module = mod },
+        },
+    });
+    const bench_tests = b.addTest(.{ .root_module = bench_mod });
+    const run_bench_tests = b.addRunArtifact(bench_tests);
+    run_bench_tests.setCwd(b.path("."));
+    test_step.dependOn(&run_bench_tests.step);
+
     // The corpus target is deliberately separate so CI can show its result.
     const fuzz_step = b.step("fuzz-traces", "Run the bounded trace reader corpus");
     const fuzz_tests = b.addTest(.{ .root_module = b.createModule(.{

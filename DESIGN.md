@@ -224,7 +224,7 @@ The replay in `src/replay/` settles the cases the rules above leave open:
 
 ## CLI
 
-The CLI in `src/cli/` exposes five trace commands plus `version` and `help`:
+The CLI in `src/cli/` exposes five trace commands plus `bench`, `version`, and `help`:
 
 - `echo record --out <path> [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--reverse-tie-at <tick>] [--transcript <path>]` runs the seeded job queue (default seed 6, 12 ticks, 8 jobs) and writes a complete trace file.
 - `echo inspect <trace.echo> [--index]` classifies the trace as `complete`, `incomplete`, or `corrupt`, prints its header, chunk, and event counts, and with `--index` prints the rebuilt chunk index over verified chunks.
@@ -232,6 +232,7 @@ The CLI in `src/cli/` exposes five trace commands plus `version` and `help`:
 - `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
 - `echo view <trace.echo> [--compare <other.echo>] [--static]` lists a trace by tick in the terminal, with checkpoints in place and navigation keys. With `--compare` it marks the first tick where the two traces diverge. Without a terminal on stdin and stdout, or with `--static`, it prints the whole listing at once.
 
+- `echo bench [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--iterations <u32>]` measures record, replay, and compare throughput on a fixed seeded job queue workload (default seed 6, 2000 ticks, 500 jobs, 20 iterations per phase) and prints one line per phase. It is report-only, with no pass or fail threshold; the CI test step runs the benchmark tests and prints the lines on Linux and Windows, and a dedicated `zig build bench -Doptimize=ReleaseFast` CI step is pending a workflow-scope token (see docs/benchmarks.md). The core is `src/bench.zig`, the command is `src/cli/bench.zig`, and docs/benchmarks.md explains how to run and read it.
 
 `record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 1.0.0 (trace format 1.0)`. `version` and `help` reject extra arguments with exit code 2. When a command runs out of memory, for example `record` with a very large `--jobs` or `--ticks`, or `replay` of a very large trace, it prints `echo: out of memory` and exits with code 5. `compare --transcript` reports the same instead of calling the transcript invalid.
 Exit codes:

@@ -11,7 +11,7 @@ The built-in demo is a seeded job queue. You record one run, replay it to confir
 
 ## What v1 includes
 
-- A Zig library and a CLI with `record`, `inspect`, `replay`, `compare`, and `view` commands.
+- A Zig library and a CLI with `record`, `inspect`, `replay`, `compare`, `view`, and `bench` commands.
 - A binary trace format that does not depend on Zig: fixed-width little-endian fields, explicit lengths, a CRC-32C after every chunk, and a terminal record that marks a clean close.
 - A reader that classifies every trace as complete, incomplete, or corrupt without skipping ahead, plus chunk index rebuild over the verified prefix.
 - Replay on a virtual clock through the seeded job queue adapter, using SplitMix64 for randomness and integer time only.
@@ -125,6 +125,23 @@ requires an existing Playwright installation and browser; set
 `ECHO_PLAYWRIGHT_MODULE` or `ECHO_CHROMIUM_EXECUTABLE` if installed on
 a nondefault path. It opens the generated file offline and uses only
 synthetic traces.
+
+## Replay speed benchmarks
+
+`echo bench` measures record, replay, and compare throughput on a fixed
+seeded job queue workload (seed 6, 2000 ticks, 500 jobs, 20 iterations per
+phase) and prints one line per phase. The CI test step runs the benchmark
+tests on Linux and Windows and prints the same lines in the log. It is
+report-only: there is no pass or fail speed
+threshold, because shared CI runners are too noisy for one.
+
+```sh
+zig build bench -Doptimize=ReleaseFast
+./zig-out/bin/echo bench --iterations 5
+```
+
+See [docs/benchmarks.md](docs/benchmarks.md) for how to run it, how to read
+the output, and what each phase includes.
 
 ## Exit codes
 
