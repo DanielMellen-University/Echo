@@ -6,8 +6,8 @@ The built-in demo is a seeded job queue. You record one run, replay it to confir
 
 - [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
 - [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
-- [BACKLOG.md](BACKLOG.md) tracks the v1 milestones.
-- [CHANGELOG.md](CHANGELOG.md) lists changes by release, and [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md) has the 1.0.0 release notes.
+- [BACKLOG.md](BACKLOG.md) tracks the milestones.
+- [Echo 2.0.0 notes](docs/releases/v2.0.0.md) explain how to upgrade. See the [changelog](CHANGELOG.md) and [1.0.0 notes](docs/releases/v1.0.0.md) for earlier behavior.
 
 ## What Echo 2.0.0 includes
 
