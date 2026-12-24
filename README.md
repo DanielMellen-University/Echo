@@ -170,7 +170,14 @@ for the seed, limits, and failure diagnostics.
 
 ## Trace formats
 
-Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chunk stream with deflate and ends with a SHA-256 digest of the whole file, so any single bit change in the file is reported as corrupt. `record` writes format 1.0 unless `--format 2` is given, and `inspect` shows the format version, compression, and digest of a trace. Format 1.0 traces recorded by earlier versions stay readable. See the Format 2.0 section of [DESIGN.md](DESIGN.md).
+Echo reads both trace formats. Use `record --format 2` to compress the
+chunk stream with deflate and add a whole-file SHA-256 integrity digest.
+Without that option, recordings are format 1.0, which keeps the original
+layout. `echo version` prints `echo 2.0.0 (trace format 1.0)` because
+1.0 is still the default for recording; `inspect` reports the version of
+the actual file, its compression and its digest status. When a trace is
+cut or corrupt, use `inspect` and the reported offset rather than trying
+to replay it. See [Format 2.0](DESIGN.md#format-20).
 
 ```sh
 ./zig-out/bin/echo record --out compact.echo --format 2
