@@ -61,6 +61,15 @@ pub fn build(b: *std.Build) void {
     const browser_step = b.step("browser", "Build the standalone offline browser trace viewer");
     browser_step.dependOn(&install_page.step);
 
+    // Replay speed benchmarks (EC-009): report-only, printed by CI.
+    // Extra workload options pass through, e.g.
+    // `zig build bench -Doptimize=ReleaseFast -- --iterations 5`.
+    const bench_step = b.step("bench", "Run record, replay, and compare benchmarks (report only)");
+    const run_bench = b.addRunArtifact(exe);
+    run_bench.addArg("bench");
+    run_bench.addPassthruArgs();
+    bench_step.dependOn(&run_bench.step);
+
     const test_step = b.step("test", "Run tests");
 
     const mod_tests = b.addTest(.{ .root_module = mod });
