@@ -130,8 +130,9 @@ synthetic traces.
 
 `echo bench` measures record, replay, and compare throughput on a fixed
 seeded job queue workload (seed 6, 2000 ticks, 500 jobs, 20 iterations per
-phase) and prints one line per phase. CI runs it on every build and prints
-the numbers in the log. It is report-only: there is no pass or fail speed
+phase) and prints one line per phase. The CI test step runs the benchmark
+tests on Linux and Windows and prints the same lines in the log. It is
+report-only: there is no pass or fail speed
 threshold, because shared CI runners are too noisy for one.
 
 ```sh

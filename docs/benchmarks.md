@@ -1,8 +1,9 @@
 # Replay speed benchmarks (EC-009)
 
 Echo ships a small benchmark that measures how fast it can record, replay,
-and compare traces on a fixed workload. CI runs it on every build, on Linux
-and Windows, and prints the results in the job log.
+and compare traces on a fixed workload. CI runs the benchmark tests on
+every build, on Linux and Windows, and prints the results in the job log
+(the fixed workload shape at reduced iterations, from the test step).
 
 The benchmark is **report-only**. There is no pass or fail speed threshold,
 in CI or anywhere else: shared CI runners vary too much run to run for a
@@ -25,7 +26,7 @@ With Zig 0.17.1:
 zig build bench -Doptimize=ReleaseFast
 ```
 
-That is exactly what CI runs. Always use `ReleaseFast` (or `ReleaseSafe`)
+Always use `ReleaseFast` (or `ReleaseSafe`)
 when comparing numbers: a plain `zig build bench` runs a debug build, which
 is far slower and only useful for checking the command works.
 
@@ -116,3 +117,15 @@ factor or keep moving it the same direction across runs.
 If a phase ever looks wrong, first check the workload line, then that you
 built with `-Doptimize=ReleaseFast`, then rerun with more iterations
 (`--iterations 100`) to shrink the noise before concluding anything.
+
+## CI status
+
+The benchmark lines in CI logs currently come from the test step:
+`tests/bench_test.zig` runs the fixed workload shape (fewer iterations, debug
+build) and prints the report, so the numbers are a smoke signal rather than
+comparable throughput. A dedicated CI step running
+`zig build bench -Doptimize=ReleaseFast` is the intended end state, but
+adding it needs a token with workflow scope, which the current automation
+token does not have (the workflow edit is rejected by the GitHub API). Until
+that lands, use the local `ReleaseFast` command above for numbers you intend
+to compare.
