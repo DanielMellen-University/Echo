@@ -221,7 +221,7 @@ Create a file named `input.txt` containing one line, then run:
 ./zig-out/bin/echo compare run.echo run.echo
 ```
 
-On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains the source fingerprint, literal arguments, stdin, output, and exit code. It can contain private data; treat it accordingly. Echo runs your chosen program with your permissions, not in a security sandbox.
+On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains a source fingerprint, not the source file or interpreter path. It does contain the literal arguments, stdin, stdout, stderr, and exit code; do not share it or its transcript without checking those fields. Echo runs your chosen program with your permissions, not in a security sandbox. Comparing two existing Relic traces does not run either program.
 
 ## Out of v1
 
