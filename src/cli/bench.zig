@@ -2,8 +2,10 @@
 //! fixed seeded job queue workload. Report-only, see docs/benchmarks.md.
 
 const std = @import("std");
+const Io = std.Io;
 const bench = @import("../bench.zig");
 const args_mod = @import("args.zig");
+const exit = @import("exit.zig");
 
 pub const usage =
     \\Usage: echo bench [options]
@@ -56,6 +58,48 @@ pub fn parseOptions(argv: []const []const u8) ParseOutcome {
     if (w.jobs > bench.max_jobs) return .{ .err = "--jobs is too large" };
     if (w.iterations > bench.max_iterations) return .{ .err = "--iterations is too large" };
     return .{ .ok = .{ .workload = w } };
+}
+
+pub fn run(gpa: std.mem.Allocator, io: Io, argv: []const []const u8, out: anytype, err: anytype) !u8 {
+    const opts = switch (parseOptions(argv)) {
+        .help => {
+            try out.writeAll(usage);
+            return exit.ok;
+        },
+        .err => |msg| {
+            try err.print("echo bench: {s}\n\n{s}", .{ msg, usage });
+            return exit.usage;
+        },
+        .ok => |o| o,
+    };
+    const report = bench.run(gpa, io, opts.workload) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        error.InvalidWorkload => {
+            try err.print("echo bench: invalid workload\n\n{s}", .{usage});
+            return exit.usage;
+        },
+        error.BenchmarkMismatch => {
+            try err.writeAll("echo bench: a phase did not reproduce the fixed workload\n");
+            return exit.mismatch;
+        },
+        else => return e,
+    };
+    try bench.writeReport(report, out);
+    return exit.ok;
+}
+
+test "bench command prints a report for a small workload" {
+    const gpa = std.testing.allocator;
+    var out_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer out_buf.deinit();
+    var err_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer err_buf.deinit();
+    const code = try run(gpa, std.testing.io, &.{ "--ticks", "60", "--jobs", "12", "--iterations", "2" }, &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, code);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "bench record:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "bench replay:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "bench compare:") != null);
+    try std.testing.expectEqual(@as(usize, 0), err_buf.written().len);
 }
 
 test "bench options default to the fixed workload" {
