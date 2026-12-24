@@ -204,6 +204,13 @@ output caps. Exceeding a simulation limit reports exit 4. Keep the input
 file unchanged during these passes. The format's existing 16 MiB chunk and
 2 GiB uncompressed format-2 limits still apply.
 
+| If you need to… | Use |
+| --- | --- |
+| Check a large file or rebuild its chunk index | `inspect` or `inspect --index` |
+| Verify a large recording with an available producer | `replay --stream` |
+| Read events interactively or compare two complete traces | `view` or `compare`; allow memory for the traces |
+| Inspect a small trace without a native binary | Build the offline browser viewer and select the local file |
+
 ## Record and replay a Relic program
 
 Use a trusted Relic 1.0.53 executable; the build's source revision is pinned in [src/relic/PIN](src/relic/PIN). The runner works with single-file programs and their standard library imports. Make an example file named `example.relic`:
