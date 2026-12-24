@@ -24,6 +24,7 @@ try {
   const large = record("paged.echo", "--ticks", "145", "--jobs", "2");
   const launch = { headless: true };
   if (process.env.ECHO_CHROMIUM_EXECUTABLE) launch.executablePath = process.env.ECHO_CHROMIUM_EXECUTABLE;
+  else if (process.env.ECHO_CHROMIUM_CHANNEL) launch.channel = process.env.ECHO_CHROMIUM_CHANNEL;
   browser = await chromium.launch(launch);
   const context = await browser.newContext({ offline: true, viewport: { width: 1440, height: 1200 } });
   const page = await context.newPage();
@@ -73,7 +74,7 @@ try {
   assert.equal(await page.locator("#left-events tr").count(), 0);
   assert.deepEqual(network, []);
   assert.deepEqual(errors, []);
-  console.log("Offline Chromium: v1/v2 files, mismatch and jump, paging, cut/corrupt warnings, and inert names passed.");
+  console.log("Offline Chromium: v1/v2 files, mismatch and jump, paging, cut/corrupt warnings, and inert names passed; zero HTTP(S) requests and zero page errors.");
 } finally {
   await browser?.close();
   rmSync(dir, { recursive: true, force: true });
