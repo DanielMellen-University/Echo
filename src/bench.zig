@@ -263,3 +263,92 @@ test "replay phase verifies the prepared trace every iteration" {
     try std.testing.expectEqual(@as(u64, @intCast(prep.records * 3)), outcome.result.records);
     try std.testing.expect(outcome.verdict.mismatch() == null);
 }
+
+/// Times first-mismatch comparison of the recorded and replayed runs,
+/// which is the core work `echo compare` does after reading both traces.
+/// Bytes are counted as trace bytes per iteration so the three phases
+/// report throughput on the same basis.
+fn benchCompare(io: Io, w: Workload, recorded: []const replay.Record, replayed: []const replay.Record, trace_bytes: usize) Error!PhaseResult {
+    var records: u64 = 0;
+    var bytes: u64 = 0;
+    const sw = Stopwatch.init(io);
+    for (0..w.iterations) |_| {
+        if (replay.firstMismatch(recorded, replayed) != null) return error.BenchmarkMismatch;
+        records += recorded.len;
+        bytes += trace_bytes;
+    }
+    return .{
+        .phase = .compare,
+        .iterations = w.iterations,
+        .records = records,
+        .bytes = bytes,
+        .elapsed_ns = sw.elapsedNs(),
+    };
+}
+
+/// The full benchmark result for one workload.
+pub const Report = struct {
+    workload: Workload,
+    records_per_iteration: usize,
+    trace_bytes: usize,
+    record: PhaseResult,
+    replay: PhaseResult,
+    compare: PhaseResult,
+
+    pub fn phases(self: Report) [3]PhaseResult {
+        return .{ self.record, self.replay, self.compare };
+    }
+
+    pub fn totalElapsedNs(self: Report) u64 {
+        return self.record.elapsed_ns + self.replay.elapsed_ns + self.compare.elapsed_ns;
+    }
+};
+
+/// Runs all three phases on the workload. Setup (materializing the fixed
+/// trace) is not timed; each phase then repeats the same work
+/// `iterations` times and verifies it reproduced the fixed workload, so
+/// a fast number cannot come from silently doing less work.
+pub fn run(gpa: std.mem.Allocator, io: Io, w: Workload) !Report {
+    try w.validate();
+    var prep = try prepare(gpa, w);
+    defer prep.deinit(gpa);
+    const record_result = try benchRecord(gpa, io, w, prep);
+    var replay_outcome = try benchReplay(gpa, io, w, prep.trace);
+    defer replay_outcome.verdict.deinit();
+    const compare_result = try benchCompare(
+        io,
+        w,
+        replay_outcome.verdict.recorded.items(),
+        replay_outcome.verdict.replayed.items(),
+        prep.trace.len,
+    );
+    return .{
+        .workload = w,
+        .records_per_iteration = prep.records,
+        .trace_bytes = prep.trace.len,
+        .record = record_result,
+        .replay = replay_outcome.result,
+        .compare = compare_result,
+    };
+}
+
+test "run measures all three phases on a small workload" {
+    const gpa = std.testing.allocator;
+    const w: Workload = .{ .ticks = 60, .jobs = 12, .iterations = 3 };
+    const report = try run(gpa, std.testing.io, w);
+    try std.testing.expect(report.records_per_iteration > 60);
+    try std.testing.expect(report.trace_bytes > 0);
+    for (report.phases()) |p| {
+        try std.testing.expectEqual(@as(u32, 3), p.iterations);
+        try std.testing.expectEqual(@as(u64, @intCast(report.records_per_iteration * 3)), p.records);
+        try std.testing.expectEqual(@as(u64, @intCast(report.trace_bytes * 3)), p.bytes);
+    }
+    try std.testing.expect(report.totalElapsedNs() > 0);
+}
+
+test "run rejects an invalid workload before doing any work" {
+    try std.testing.expectError(
+        error.InvalidWorkload,
+        run(std.testing.allocator, std.testing.io, .{ .iterations = 0 }),
+    );
+}
