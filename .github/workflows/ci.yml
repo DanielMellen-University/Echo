@@ -39,8 +39,27 @@ jobs:
           node-version: '22'
       - name: Build offline browser viewer
         run: zig build browser --summary all
-      - name: Test offline browser reader
-        run: node --test tests/browser_test.mjs
+      - name: Test offline browser reader and Chromium UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use a pinned, verified driver with the runner's existing Chrome.
+          # No npm lifecycle scripts or browser downloads are needed.
+          driver="$(mktemp -d)"
+          trap 'rm -rf -- "$driver"' EXIT
+          curl --fail --silent --show-error --proto '=https' --retry 2 --max-time 60 \
+            https://registry.npmjs.org/playwright-core/-/playwright-core-1.62.1.tgz \
+            -o "$driver/playwright-core.tgz"
+          node - "$driver/playwright-core.tgz" <<'NODE'
+          const { strictEqual } = require("node:assert");
+          const { createHash } = require("node:crypto");
+          const { readFileSync } = require("node:fs");
+          const actual = createHash("sha512").update(readFileSync(process.argv[2])).digest("base64");
+          strictEqual(actual, "wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw==");
+          NODE
+          tar -xzf "$driver/playwright-core.tgz" -C "$driver"
+          ECHO_PLAYWRIGHT_MODULE="$(node -p 'require("node:path").resolve(process.argv[1])' "$driver/package")" \
+            ECHO_CHROMIUM_CHANNEL=chrome node --test tests/browser_test.mjs
       - name: Test static browser asset packer
         run: zig test tools/build_browser.zig
       - name: Read the pinned Relic revision

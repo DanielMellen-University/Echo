@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const page = readFileSync(resolve("zig-out/share/echo-viewer.html"), "utf8");
 const match = page.match(/<script id="echo-wasm" type="application\/octet-stream">([A-Za-z0-9+/=]+)<\/script>/);
@@ -140,3 +141,19 @@ test("rejects over-budget bytes and decoded size; clearing drops a previous trac
   assert.equal(b.load(0, oversized).error_code, "decoded_too_large");
   assert.equal(b.page(0).error_code, "no_file");
 });
+
+// The hosted workflow supplies the verified driver. Fail rather than quietly
+// skipping the real-browser test if that setup is removed from GitHub Actions.
+if (process.env.GITHUB_ACTIONS === "true" || process.env.ECHO_PLAYWRIGHT_MODULE) {
+  test("tests/browser_ui.mjs runs the real Chromium viewer offline", () => {
+    assert.ok(process.env.ECHO_PLAYWRIGHT_MODULE, "CI must provide the pinned Chromium test driver");
+    const script = fileURLToPath(new URL("./browser_ui.mjs", import.meta.url));
+    const output = execFileSync(process.execPath, [script], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+      timeout: 120_000,
+    });
+    assert.match(output, /^Offline Chromium: /m);
+    process.stdout.write(output);
+  });
+}
