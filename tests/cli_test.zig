@@ -108,6 +108,39 @@ test "record writes the demo seed trace and inspect classifies it complete" {
     try std.testing.expect(std.mem.indexOf(u8, insp.stdout, "index (") != null);
 }
 
+test "default recordings match explicit format 1 bytes and transcripts" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const implicit_trace = try tmpFile(gpa, &tmp.sub_path, "implicit.echo");
+    defer gpa.free(implicit_trace);
+    const explicit_trace = try tmpFile(gpa, &tmp.sub_path, "explicit.echo");
+    defer gpa.free(explicit_trace);
+    const implicit_transcript = try tmpFile(gpa, &tmp.sub_path, "implicit.transcript");
+    defer gpa.free(implicit_transcript);
+    const explicit_transcript = try tmpFile(gpa, &tmp.sub_path, "explicit.transcript");
+    defer gpa.free(explicit_transcript);
+
+    var default_record = try runEcho(gpa, &.{ "record", "--out", implicit_trace, "--transcript", implicit_transcript });
+    defer default_record.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), default_record.code);
+    var format_one = try runEcho(gpa, &.{ "record", "--out", explicit_trace, "--transcript", explicit_transcript, "--format", "1" });
+    defer format_one.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), format_one.code);
+
+    const default_bytes = try readFile(gpa, implicit_trace);
+    defer gpa.free(default_bytes);
+    const format_one_bytes = try readFile(gpa, explicit_trace);
+    defer gpa.free(format_one_bytes);
+    try std.testing.expectEqualSlices(u8, default_bytes, format_one_bytes);
+    const default_lines = try readFile(gpa, implicit_transcript);
+    defer gpa.free(default_lines);
+    const format_one_lines = try readFile(gpa, explicit_transcript);
+    defer gpa.free(format_one_lines);
+    try std.testing.expectEqualSlices(u8, default_lines, format_one_lines);
+}
+
 test "inspect returns exact exit codes on complete, incomplete, and corrupt fixtures" {
     const gpa = std.testing.allocator;
 
