@@ -144,6 +144,19 @@ pub fn build(b: *std.Build) void {
     run_cli_tests.setCwd(b.path("."));
     run_cli_tests.step.dependOn(b.getInstallStep());
     test_step.dependOn(&run_cli_tests.step);
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("tests/bench_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "echo", .module = mod },
+        },
+    });
+    const bench_tests = b.addTest(.{ .root_module = bench_mod });
+    const run_bench_tests = b.addRunArtifact(bench_tests);
+    run_bench_tests.setCwd(b.path("."));
+    test_step.dependOn(&run_bench_tests.step);
+
     // The corpus target is deliberately separate so CI can show its result.
     const fuzz_step = b.step("fuzz-traces", "Run the bounded trace reader corpus");
     const fuzz_tests = b.addTest(.{ .root_module = b.createModule(.{
