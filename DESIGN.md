@@ -269,7 +269,20 @@ Linux and Windows, on the same pinned Zig version, must produce byte identical t
 
 ## Compatibility
 
-Echo 1.0.0 writes and reads trace format 1.0, the layout described in this document.
+Echo 2.0.0 reads and writes both containers. Format 1.0's layout and
+fixture bytes are unchanged. A container version describes the framing;
+a producer schema describes event payloads. Reading a container does not
+imply that its producer can be replayed.
+
+| Executable | Default write | Optional write | Read |
+| --- | --- | --- | --- |
+| Echo 1.0.0 | 1.0 | None | 1.0 |
+| Echo 2.0.0 | 1.0 | 2.0 (`record --format 2`) | 1.0 and 2.0 |
+
+The current replayers handle known schemas only. A comparison can span
+containers, but both complete traces must have matching schema IDs and
+versions. For a trace intended to replay with Echo 1.0.0, use both
+format 1.0 and the job queue producer.
 
 - Every trace written by Echo 1.0.0 has major version 1 and minor version 0 in the file header, and Echo 1.0.0 reads any trace with major version 1.
 - Traces written by earlier Echo builds use the same format 1.0 bytes. The shared fixtures in `fixtures/` are the reference for those bytes, and `fixtures/v1.sha256` pins their SHA-256 digests. `zig build test` fails if any pinned fixture changes.
