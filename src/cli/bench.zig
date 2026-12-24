@@ -12,7 +12,7 @@ pub const usage =
     \\
     \\Measures record, replay, and compare throughput on a fixed seeded
     \\job queue workload and prints one line per phase. Report only:
-    \\there is no pass or fail threshold. CI runs this on every build.
+    \\there is no pass or fail threshold. The CI test step prints these lines.
     \\
     \\Options:
     \\  --seed <u64>        Workload seed (default: 6)

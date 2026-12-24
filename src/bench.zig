@@ -1,7 +1,8 @@
 //! Replay speed benchmarks (EC-009): record, replay, and compare
 //! throughput on a fixed seeded job queue workload.
 //!
-//! The benchmark is report-only. CI prints the numbers so a large slowdown
+//! The benchmark is report-only. The CI test step prints the numbers (from
+//! tests/bench_test.zig) so a large slowdown
 //! is visible in the log, but no hard threshold fails the build: shared CI
 //! runners are too noisy for that. The only assertion anywhere is a very
 //! generous floor in the tests, far below any healthy run, which exists to
