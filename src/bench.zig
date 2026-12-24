@@ -1,0 +1,78 @@
+//! Replay speed benchmarks (EC-009): record, replay, and compare
+//! throughput on a fixed seeded job queue workload.
+//!
+//! The benchmark is report-only. CI prints the numbers so a large slowdown
+//! is visible in the log, but no hard threshold fails the build: shared CI
+//! runners are too noisy for that. The only assertion anywhere is a very
+//! generous floor in the tests, far below any healthy run, which exists to
+//! catch a hang or a pathological regression rather than normal variance.
+//! See docs/benchmarks.md for how to run and read the output.
+
+const std = @import("std");
+
+/// Fixed default workload. Changing these numbers changes what CI prints,
+/// so treat them as part of the benchmark definition, not tuning knobs.
+pub const default_seed: u64 = 6;
+pub const default_ticks: u32 = 2000;
+pub const default_jobs: u32 = 500;
+pub const default_iterations: u32 = 20;
+
+/// Upper bounds that keep a typo from turning a benchmark into a hang.
+pub const max_ticks: u32 = 1_000_000;
+pub const max_jobs: u32 = 1_000_000;
+pub const max_iterations: u32 = 100_000;
+
+pub const Error = error{
+    InvalidWorkload,
+    /// A phase produced different records or bytes than the prepared
+    /// workload, so the timing would not be measuring the fixed workload.
+    BenchmarkMismatch,
+};
+
+pub const Workload = struct {
+    seed: u64 = default_seed,
+    ticks: u32 = default_ticks,
+    jobs: u32 = default_jobs,
+    iterations: u32 = default_iterations,
+
+    pub const default: Workload = .{};
+
+    pub fn validate(self: Workload) Error!void {
+        if (self.ticks == 0 or self.ticks > max_ticks) return error.InvalidWorkload;
+        if (self.jobs == 0 or self.jobs > max_jobs) return error.InvalidWorkload;
+        if (self.iterations == 0 or self.iterations > max_iterations) return error.InvalidWorkload;
+    }
+};
+
+pub const Phase = enum {
+    record,
+    replay,
+    compare,
+
+    pub fn name(self: Phase) []const u8 {
+        return @tagName(self);
+    }
+};
+
+test "default workload is the fixed CI workload and validates" {
+    const w = Workload.default;
+    try std.testing.expectEqual(@as(u64, 6), w.seed);
+    try std.testing.expectEqual(@as(u32, 2000), w.ticks);
+    try std.testing.expectEqual(@as(u32, 500), w.jobs);
+    try std.testing.expectEqual(@as(u32, 20), w.iterations);
+    try w.validate();
+}
+
+test "workload validation rejects zero and oversized fields" {
+    try std.testing.expectError(error.InvalidWorkload, (Workload{ .ticks = 0 }).validate());
+    try std.testing.expectError(error.InvalidWorkload, (Workload{ .jobs = 0 }).validate());
+    try std.testing.expectError(error.InvalidWorkload, (Workload{ .iterations = 0 }).validate());
+    try std.testing.expectError(error.InvalidWorkload, (Workload{ .ticks = max_ticks + 1 }).validate());
+    try std.testing.expectError(error.InvalidWorkload, (Workload{ .iterations = max_iterations + 1 }).validate());
+}
+
+test "phase names match the report labels" {
+    try std.testing.expectEqualStrings("record", Phase.record.name());
+    try std.testing.expectEqualStrings("replay", Phase.replay.name());
+    try std.testing.expectEqualStrings("compare", Phase.compare.name());
+}
