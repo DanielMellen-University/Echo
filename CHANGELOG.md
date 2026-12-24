@@ -6,6 +6,8 @@ All notable changes to Echo are listed here.
 
 ### Added
 
+- Replay speed benchmarks (EC-009): `echo bench` and `zig build bench` measure record, replay, and compare throughput on a fixed seeded job queue workload (seed 6, 2000 ticks, 500 jobs, 20 iterations) and print one line per phase. CI runs and prints them on Linux and Windows, report-only with no pass or fail threshold; the test suite asserts only a generous 100 records per second floor. See docs/benchmarks.md.
+
 - Bounded-memory `inspect` and opt-in `replay --stream` for format 1.0 and 2.0 job queue, Orbit and Relic traces, with unchanged classification, offsets, checkpoint digests, first mismatch reports and canonical transcripts.
 
 - Standalone offline browser viewer: `zig build browser` packages the bounded trace decoder, tick pages, checkpoint display and earliest-mismatch comparison into a locally opened HTML file.
