@@ -15,6 +15,7 @@ pub const replay = @import("cli/replay.zig");
 pub const compare = @import("cli/compare.zig");
 pub const view = @import("cli/view.zig");
 pub const terminal = @import("cli/terminal.zig");
+pub const bench = @import("cli/bench.zig");
 
 pub const usage =
     \\Echo, a trace recorder, inspector, and deterministic replay tool.
