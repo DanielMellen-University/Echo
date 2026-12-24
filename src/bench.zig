@@ -9,6 +9,7 @@
 //! See docs/benchmarks.md for how to run and read the output.
 
 const std = @import("std");
+const Io = std.Io;
 
 /// Fixed default workload. Changing these numbers changes what CI prints,
 /// so treat them as part of the benchmark definition, not tuning knobs.
@@ -125,4 +126,28 @@ test "zero elapsed time reports zero throughput instead of dividing by zero" {
     const r: PhaseResult = .{ .phase = .compare, .iterations = 1, .records = 10, .bytes = 10, .elapsed_ns = 0 };
     try std.testing.expectEqual(@as(f64, 0), r.recordsPerSecond());
     try std.testing.expectEqual(@as(f64, 0), r.mebibytesPerSecond());
+}
+
+/// Monotonic stopwatch on the awake clock, so wall clock adjustments do
+/// not distort a phase timing.
+const Stopwatch = struct {
+    io: Io,
+    start: Io.Clock.Timestamp,
+
+    fn init(io: Io) Stopwatch {
+        return .{ .io = io, .start = .now(io, .awake) };
+    }
+
+    fn elapsedNs(self: Stopwatch) u64 {
+        const d = self.start.durationTo(.now(self.io, .awake));
+        return @intCast(@max(d.raw.nanoseconds, 0));
+    }
+};
+
+test "stopwatch elapsed time is non-negative and grows" {
+    const sw = Stopwatch.init(std.testing.io);
+    var sink: u64 = 0;
+    for (0..100_000) |i| sink +%= i;
+    std.mem.doNotOptimizeAway(sink);
+    try std.testing.expect(sw.elapsedNs() > 0);
 }
