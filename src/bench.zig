@@ -352,3 +352,49 @@ test "run rejects an invalid workload before doing any work" {
         run(std.testing.allocator, std.testing.io, .{ .iterations = 0 }),
     );
 }
+
+/// Prints the report in the stable line format CI logs and
+/// docs/benchmarks.md describe. One line per phase, keys first, so the
+/// output stays greppable and diffable between runs.
+pub fn writeReport(report: Report, writer: anytype) !void {
+    const w = report.workload;
+    try writer.print("bench workload: seed={d} ticks={d} jobs={d} iterations={d}\n", .{
+        w.seed, w.ticks, w.jobs, w.iterations,
+    });
+    try writer.print("bench trace: records={d} bytes={d}\n", .{
+        report.records_per_iteration, report.trace_bytes,
+    });
+    for (report.phases()) |p| {
+        try writer.print(
+            "bench {s}: iterations={d} elapsed_ms={d:.3} records_per_sec={d:.0} mib_per_sec={d:.2}\n",
+            .{ p.phase.name(), p.iterations, p.elapsedMs(), p.recordsPerSecond(), p.mebibytesPerSecond() },
+        );
+    }
+    try writer.writeAll("bench note: report only, no pass or fail threshold; see docs/benchmarks.md\n");
+}
+
+test "writeReport prints workload, trace, and one line per phase" {
+    const gpa = std.testing.allocator;
+    var buf: std.Io.Writer.Allocating = .init(gpa);
+    defer buf.deinit();
+    const phase = struct {
+        fn make(p: Phase) PhaseResult {
+            return .{ .phase = p, .iterations = 20, .records = 100_000, .bytes = 4 * 1024 * 1024, .elapsed_ns = 250 * std.time.ns_per_ms };
+        }
+    };
+    try writeReport(.{
+        .workload = .default,
+        .records_per_iteration = 5000,
+        .trace_bytes = 200_000,
+        .record = phase.make(.record),
+        .replay = phase.make(.replay),
+        .compare = phase.make(.compare),
+    }, &buf.writer);
+    const text = buf.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "bench workload: seed=6 ticks=2000 jobs=500 iterations=20\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "bench trace: records=5000 bytes=200000\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "bench record: iterations=20 elapsed_ms=250.000 records_per_sec=400000") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "bench replay:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "bench compare:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "report only, no pass or fail threshold") != null);
+}
