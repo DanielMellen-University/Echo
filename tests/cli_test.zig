@@ -66,6 +66,17 @@ test "version, help, subcommand help, and unknown command" {
     try std.testing.expect(std.mem.indexOf(u8, bad.stderr, "unknown command") != null);
 }
 
+test "all version aliases report 2.0.0 and the same default trace format" {
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{ "--version", "-V" }) |alias| {
+        var result = try runEcho(gpa, &.{alias});
+        defer result.deinit(gpa);
+        try std.testing.expectEqual(@as(u8, 0), result.code);
+        try std.testing.expectEqualStrings("echo 2.0.0 (trace format 1.0)\n", result.stdout);
+        try std.testing.expectEqualStrings("", result.stderr);
+    }
+}
+
 test "record writes the demo seed trace and inspect classifies it complete" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
