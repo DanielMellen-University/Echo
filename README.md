@@ -6,16 +6,16 @@ The built-in demo is a seeded job queue. You record one run, replay it to confir
 
 - [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
 - [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
-- [BACKLOG.md](BACKLOG.md) tracks the v1 milestones.
-- [CHANGELOG.md](CHANGELOG.md) lists changes by release, and [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md) has the 1.0.0 release notes.
+- [BACKLOG.md](BACKLOG.md) tracks the milestones.
+- [Echo 2.0.0 notes](docs/releases/v2.0.0.md) explain how to upgrade. See the [changelog](CHANGELOG.md) and [1.0.0 notes](docs/releases/v1.0.0.md) for earlier behavior.
 
-## What v1 includes
+## What Echo 2.0.0 includes
 
 - A Zig library and a CLI with `record`, `inspect`, `replay`, `compare`, `view`, and `bench` commands.
-- A binary trace format that does not depend on Zig: fixed-width little-endian fields, explicit lengths, a CRC-32C after every chunk, and a terminal record that marks a clean close.
-- A reader that classifies every trace as complete, incomplete, or corrupt without skipping ahead, plus chunk index rebuild over the verified prefix.
-- Replay on a virtual clock through the seeded job queue adapter, using SplitMix64 for randomness and integer time only.
-- Comparison of two traces or transcripts that reports the earliest tick where event order, observation bytes, or SHA-256 checkpoint digests differ.
+- Two binary containers: format 1.0 is unchanged and remains the default; format 2.0 adds raw-DEFLATE compression and an integrity digest. Both use the same event layout.
+- Three replay producers: the integer job queue, the canonical floating-point Orbit demo, and trusted local Relic programs.
+- Bounded-memory inspection and optional streaming replay. Compare complete traces with matching schemas, including a format 1.0 trace and a format 2.0 trace, to locate their first mismatch.
+- Terminal and offline browser viewers for events, checkpoints and the first mismatch. The bounded synthetic reader corpus and throughput report exercise different parts of the tool.
 
 ## Build and test
 
@@ -118,13 +118,14 @@ rows with a 96-byte hexadecimal payload preview. Use `echo inspect` for
 larger traces. Decoding and comparing run in a local worker. The page does
 not send, store, export, or execute trace data.
 
-`zig build` followed by `node --test tests/browser_test.mjs` (after the
-browser build) tests the generated reader without any browser or npm
-dependency. The optional `node tests/browser_ui.mjs` Chromium smoke
-requires an existing Playwright installation and browser; set
-`ECHO_PLAYWRIGHT_MODULE` or `ECHO_CHROMIUM_EXECUTABLE` if installed on
-a nondefault path. It opens the generated file offline and uses only
-synthetic traces.
+CI runs `zig build`, `zig build browser`, and
+`node --test tests/browser_test.mjs` to check the generated WASM reader
+without a browser or npm dependency. To exercise the actual interface
+locally, run `node tests/browser_ui.mjs` after both builds. This optional
+Chromium smoke is not run by hosted CI and needs an existing Playwright
+installation and browser. Set `ECHO_PLAYWRIGHT_MODULE` or
+`ECHO_CHROMIUM_EXECUTABLE` for nondefault paths. The smoke opens the
+generated file offline with synthetic traces.
 
 ## Replay speed benchmarks
 
@@ -169,7 +170,14 @@ for the seed, limits, and failure diagnostics.
 
 ## Trace formats
 
-Echo reads trace format 1.0 and trace format 2.0. Format 2.0 compresses the chunk stream with deflate and ends with a SHA-256 digest of the whole file, so any single bit change in the file is reported as corrupt. `record` writes format 1.0 unless `--format 2` is given, and `inspect` shows the format version, compression, and digest of a trace. Format 1.0 traces recorded by earlier versions stay readable. See the Format 2.0 section of [DESIGN.md](DESIGN.md).
+Echo reads both trace formats. Use `record --format 2` to compress the
+chunk stream with deflate and add a whole-file SHA-256 integrity digest.
+Without that option, recordings are format 1.0, which keeps the original
+layout. `echo version` prints `echo 2.0.0 (trace format 1.0)` because
+1.0 is still the default for recording; `inspect` reports the version of
+the actual file, its compression and its digest status. When a trace is
+cut or corrupt, use `inspect` and the reported offset rather than trying
+to replay it. See [Format 2.0](DESIGN.md#format-20).
 
 ```sh
 ./zig-out/bin/echo record --out compact.echo --format 2
@@ -203,6 +211,13 @@ output caps. Exceeding a simulation limit reports exit 4. Keep the input
 file unchanged during these passes. The format's existing 16 MiB chunk and
 2 GiB uncompressed format-2 limits still apply.
 
+| If you need to… | Use |
+| --- | --- |
+| Check a large file or rebuild its chunk index | `inspect` or `inspect --index` |
+| Verify a large recording with an available producer | `replay --stream` |
+| Read events interactively or compare two complete traces | `view` or `compare`; allow memory for the traces |
+| Inspect a small trace without a native binary | Build the offline browser viewer and select the local file |
+
 ## Record and replay a Relic program
 
 Use a trusted Relic 1.0.53 executable; the build's source revision is pinned in [src/relic/PIN](src/relic/PIN). The runner works with single-file programs and their standard library imports. Make an example file named `example.relic`:
@@ -221,7 +236,7 @@ Create a file named `input.txt` containing one line, then run:
 ./zig-out/bin/echo compare run.echo run.echo
 ```
 
-On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains the source fingerprint, literal arguments, stdin, output, and exit code. It can contain private data; treat it accordingly. Echo runs your chosen program with your permissions, not in a security sandbox.
+On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains a source fingerprint, not the source file or interpreter path. It does contain the literal arguments, stdin, stdout, stderr, and exit code; do not share it or its transcript without checking those fields. Echo runs your chosen program with your permissions, not in a security sandbox. Comparing two existing Relic traces does not run either program.
 
 ## Out of v1
 
@@ -240,7 +255,10 @@ Simulations may use floating point when every float in a payload or checkpoint u
 ```sh
 ./zig-out/bin/echo record --out orbit.echo --demo orbit
 ./zig-out/bin/echo replay orbit.echo
-./zig-out/bin/echo compare orbit.echo orbit.echo
+./zig-out/bin/echo record --out orbit-diverged.echo --demo orbit --format 2 --reverse-tie-at 5
+./zig-out/bin/echo compare orbit.echo orbit-diverged.echo
 ```
+
+The comparison exits with code 1 at tick 5. For Orbit, the switch reverses the impulse at that tick rather than changing job queue tie breaking. Both recordings must use Orbit's schema.
 
 See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.

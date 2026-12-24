@@ -2,9 +2,13 @@
 
 All notable changes to Echo are listed here.
 
-## Unreleased
+## 2.0.0
+
+This version adds a compressed trace format, more replay producers and two viewers. Existing format 1.0 traces stay readable, and format 1.0 is still the default for new recordings.
 
 ### Added
+
+- Opt-in trace format 2.0: `record --format 2` writes a raw-DEFLATE chunk stream and a whole-file SHA-256 integrity digest. You can compare complete traces across containers when their producer schemas match.
 
 - Replay speed benchmarks (EC-009): `echo bench` and `zig build bench` measure record, replay, and compare throughput on a fixed seeded job queue workload (seed 6, 2000 ticks, 500 jobs, 20 iterations) and print one line per phase. The CI test step runs the benchmark tests and prints the lines on Linux and Windows, report-only with no pass or fail threshold; the test suite asserts only a generous 100 records per second floor. See docs/benchmarks.md.
 

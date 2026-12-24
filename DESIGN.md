@@ -226,15 +226,15 @@ The replay in `src/replay/` settles the cases the rules above leave open:
 
 The CLI in `src/cli/` exposes five trace commands plus `bench`, `version`, and `help`:
 
-- `echo record --out <path> [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--reverse-tie-at <tick>] [--transcript <path>]` runs the seeded job queue (default seed 6, 12 ticks, 8 jobs) and writes a complete trace file.
+- `echo record --out <path> [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--reverse-tie-at <tick>] [--transcript <path>]` writes a complete trace. The default producer is the seeded job queue (seed 6, 12 ticks, 8 jobs); `--demo orbit` selects Orbit and `--demo relic` selects an explicitly provided local Relic program. `--format 2` selects the compressed container; without it the command writes format 1.0.
 - `echo inspect <trace.echo> [--index]` classifies the trace as `complete`, `incomplete`, or `corrupt`, prints its header, chunk, and event counts, and with `--index` prints the rebuilt chunk index over verified chunks.
-- `echo replay <trace.echo> [--stream] [--reverse-tie-at <tick>] [--transcript <path|->]` replays a complete schema 1.1 trace on the virtual clock, verifies it against the recorded trace, and reports either a match or the earliest mismatching tick with both checkpoint digests and tick records. Passing `--transcript -` writes the canonical transcript directly to stdout.
+- `echo replay <trace.echo> [--stream] [--reverse-tie-at <tick>] [--transcript <path|->]` dispatches a complete trace by producer schema: job queue 1.1, Orbit 2.1, or Relic 3.1. The simulations run on the virtual clock; Relic requires the explicit local invocation described below. Replay verifies against the recorded trace and reports a match or the first differing tick with checkpoint and record details. Passing `--transcript -` writes the canonical transcript directly to stdout.
 - `echo compare [--transcript] <expected> <actual>` compares two complete traces with matching schema id and version (or two canonical transcripts when `--transcript` is passed) and reports the earliest mismatching tick.
 - `echo view <trace.echo> [--compare <other.echo>] [--static]` lists a trace by tick in the terminal, with checkpoints in place and navigation keys. With `--compare` it marks the first tick where the two traces diverge. Without a terminal on stdin and stdout, or with `--static`, it prints the whole listing at once.
 
 - `echo bench [--seed <u64>] [--ticks <u32>] [--jobs <u32>] [--iterations <u32>]` measures record, replay, and compare throughput on a fixed seeded job queue workload (default seed 6, 2000 ticks, 500 jobs, 20 iterations per phase) and prints one line per phase. It is report-only, with no pass or fail threshold; the CI test step runs the benchmark tests and prints the lines on Linux and Windows, and a dedicated `zig build bench -Doptimize=ReleaseFast` CI step is pending a workflow-scope token (see docs/benchmarks.md). The core is `src/bench.zig`, the command is `src/cli/bench.zig`, and docs/benchmarks.md explains how to run and read it.
 
-`record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 1.0.0 (trace format 1.0)`. `version` and `help` reject extra arguments with exit code 2. When a command runs out of memory, for example `record` with a very large `--jobs` or `--ticks`, or `replay` of a very large trace, it prints `echo: out of memory` and exits with code 5. `compare --transcript` reports the same instead of calling the transcript invalid.
+`record` and `replay` reject a `--transcript` path that names the trace file being written or read, with exit code 2, so a transcript never overwrites a trace. `echo version` prints `echo 2.0.0 (trace format 1.0)`. The suffix describes the default recording format, not every readable format. `version` and `help` reject extra arguments with exit code 2. When a command runs out of memory, for example `record` with a very large `--jobs` or `--ticks`, or `replay` of a very large trace, it prints `echo: out of memory` and exits with code 5. `compare --transcript` reports the same instead of calling the transcript invalid.
 Exit codes:
 
 | Code | Meaning |
@@ -256,20 +256,46 @@ Exit codes match the other commands. Viewing one trace exits 0, 3, or 4 by its r
 
 ## Release check
 
-Linux and Windows, on the same pinned Zig version, must produce byte identical transcripts for the checked-in trace and for a fresh recording of the fixture seed, and must report the same first mismatch at tick 6 with the same expected and actual details.
+Use a clean checkout and the pinned Zig version. `zig build test
+--summary all` checks the existing bytes in `fixtures/v1.sha256` and
+runs the installed CLI against the checked-in trace and a new recording
+of fixture seed 6. Canonical transcripts must match, and the controlled
+tick-6 run must report the first mismatch with the expected and actual checkpoint digests. A newly recorded format 2.0 trace must also compare equal to the
+matching format 1.0 trace. Do not regenerate fixtures as part of this
+gate: changes under `fixtures/` are not expected for this release.
 
-## Out of v1
+Run `zig build browser` and `node --test tests/browser_test.mjs` for the
+standalone reader. This checks the compiled WASM interface, not browser
+input controls; the optional Chromium smoke is documented in the README.
+Verify Linux and Windows CI on the exact proposed release commit before
+handing it off for publication.
 
-- Compression and a whole file digest. SHA-256 is used only for checkpoint digests.
-- Floating point simulation or canonical float encoding.
-- A Relic runner, public bytecode format or verifier, and untrusted code isolation.
-- Transparent replay of arbitrary programs, OS calls, or thread schedules.
-- Live telemetry, network transport, hosted storage, and a viewer.
+## Scope of 2.0.0
+
+Compression, canonical floating point, trusted local Relic replay, and
+local viewers were outside 1.0.0 and are now implemented. Echo still does
+not define a public bytecode format, isolate untrusted programs, capture
+arbitrary OS calls or thread schedules, or provide live network telemetry,
+remote transport, or hosted storage. Digests detect integrity problems;
+they do not authenticate who wrote a file.
 
 
 ## Compatibility
 
-Echo 1.0.0 writes and reads trace format 1.0, the layout described in this document.
+Echo 2.0.0 reads and writes both containers. Format 1.0's layout and
+fixture bytes are unchanged. A container version describes the framing;
+a producer schema describes event payloads. Reading a container does not
+imply that its producer can be replayed.
+
+| Executable | Default write | Optional write | Read |
+| --- | --- | --- | --- |
+| Echo 1.0.0 | 1.0 | None | 1.0 |
+| Echo 2.0.0 | 1.0 | 2.0 (`record --format 2`) | 1.0 and 2.0 |
+
+The current replayers handle known schemas only. A comparison can span
+containers, but both complete traces must have matching schema IDs and
+versions. For a trace intended to replay with Echo 1.0.0, use both
+format 1.0 and the job queue producer.
 
 - Every trace written by Echo 1.0.0 has major version 1 and minor version 0 in the file header, and Echo 1.0.0 reads any trace with major version 1.
 - Traces written by earlier Echo builds use the same format 1.0 bytes. The shared fixtures in `fixtures/` are the reference for those bytes, and `fixtures/v1.sha256` pins their SHA-256 digests. `zig build test` fails if any pinned fixture changes.
