@@ -76,3 +76,53 @@ test "phase names match the report labels" {
     try std.testing.expectEqualStrings("replay", Phase.replay.name());
     try std.testing.expectEqualStrings("compare", Phase.compare.name());
 }
+
+/// One timed phase: how much work ran and how long it took.
+pub const PhaseResult = struct {
+    phase: Phase,
+    iterations: u32,
+    /// Records processed across all iterations.
+    records: u64,
+    /// Trace bytes processed across all iterations.
+    bytes: u64,
+    elapsed_ns: u64,
+
+    pub fn elapsedMs(self: PhaseResult) f64 {
+        return @as(f64, @floatFromInt(self.elapsed_ns)) / std.time.ns_per_ms;
+    }
+
+    pub fn recordsPerSecond(self: PhaseResult) f64 {
+        if (self.elapsed_ns == 0) return 0;
+        return @as(f64, @floatFromInt(self.records)) * std.time.ns_per_s /
+            @as(f64, @floatFromInt(self.elapsed_ns));
+    }
+
+    pub fn bytesPerSecond(self: PhaseResult) f64 {
+        if (self.elapsed_ns == 0) return 0;
+        return @as(f64, @floatFromInt(self.bytes)) * std.time.ns_per_s /
+            @as(f64, @floatFromInt(self.elapsed_ns));
+    }
+
+    pub fn mebibytesPerSecond(self: PhaseResult) f64 {
+        return self.bytesPerSecond() / (1024 * 1024);
+    }
+};
+
+test "phase throughput math" {
+    const r: PhaseResult = .{
+        .phase = .replay,
+        .iterations = 2,
+        .records = 2000,
+        .bytes = 1024 * 1024,
+        .elapsed_ns = 500 * std.time.ns_per_ms,
+    };
+    try std.testing.expectApproxEqAbs(@as(f64, 500), r.elapsedMs(), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 4000), r.recordsPerSecond(), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 2), r.mebibytesPerSecond(), 0.001);
+}
+
+test "zero elapsed time reports zero throughput instead of dividing by zero" {
+    const r: PhaseResult = .{ .phase = .compare, .iterations = 1, .records = 10, .bytes = 10, .elapsed_ns = 0 };
+    try std.testing.expectEqual(@as(f64, 0), r.recordsPerSecond());
+    try std.testing.expectEqual(@as(f64, 0), r.mebibytesPerSecond());
+}
