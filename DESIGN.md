@@ -256,7 +256,19 @@ Exit codes match the other commands. Viewing one trace exits 0, 3, or 4 by its r
 
 ## Release check
 
-Linux and Windows, on the same pinned Zig version, must produce byte identical transcripts for the checked-in trace and for a fresh recording of the fixture seed, and must report the same first mismatch at tick 6 with the same expected and actual details.
+Use a clean checkout and the pinned Zig version. `zig build test
+--summary all` checks the existing bytes in `fixtures/v1.sha256` and
+runs the installed CLI against the checked-in trace and a new recording
+of fixture seed 6. Canonical transcripts must match, and the controlled
+tick-6 run must report the first mismatch with the expected and actual checkpoint digests. A newly recorded format 2.0 trace must also compare equal to the
+matching format 1.0 trace. Do not regenerate fixtures as part of this
+gate: changes under `fixtures/` are not expected for this release.
+
+Run `zig build browser` and `node --test tests/browser_test.mjs` for the
+standalone reader. This checks the compiled WASM interface, not browser
+input controls; the optional Chromium smoke is documented in the README.
+Verify Linux and Windows CI on the exact proposed release commit before
+handing it off for publication.
 
 ## Scope of 2.0.0
 
