@@ -209,3 +209,57 @@ test "record phase reproduces the prepared workload every iteration" {
     try std.testing.expectEqual(@as(u64, @intCast(prep.records * 3)), r.records);
     try std.testing.expectEqual(@as(u64, @intCast(prep.trace.len * 3)), r.bytes);
 }
+
+const ReplayOutcome = struct {
+    result: PhaseResult,
+    /// Verdict from the last iteration, kept so the compare phase times
+    /// comparison of the same two runs the replay phase verified.
+    verdict: replay.Verdict,
+};
+
+/// Times reading plus replay verification: each iteration decodes the
+/// prepared trace and replays it on the virtual clock, checking every
+/// record against the recording, which is the work `echo replay` does.
+fn benchReplay(gpa: std.mem.Allocator, io: Io, w: Workload, trace_bytes: []const u8) !ReplayOutcome {
+    var records: u64 = 0;
+    var bytes: u64 = 0;
+    var last: ?replay.Verdict = null;
+    errdefer if (last) |*v| v.deinit();
+    const sw = Stopwatch.init(io);
+    for (0..w.iterations) |_| {
+        var trace = try format.read(gpa, trace_bytes);
+        defer trace.deinit(gpa);
+        if (trace.status != .complete) return error.BenchmarkMismatch;
+        var verdict = try replay.verify(gpa, &trace, .{});
+        if (verdict.mismatch() != null) {
+            verdict.deinit();
+            return error.BenchmarkMismatch;
+        }
+        records += verdict.replayed.items().len;
+        bytes += trace_bytes.len;
+        if (last) |*old| old.deinit();
+        last = verdict;
+    }
+    return .{
+        .result = .{
+            .phase = .replay,
+            .iterations = w.iterations,
+            .records = records,
+            .bytes = bytes,
+            .elapsed_ns = sw.elapsedNs(),
+        },
+        .verdict = last.?,
+    };
+}
+
+test "replay phase verifies the prepared trace every iteration" {
+    const gpa = std.testing.allocator;
+    const w: Workload = .{ .ticks = 40, .jobs = 8, .iterations = 3 };
+    var prep = try prepare(gpa, w);
+    defer prep.deinit(gpa);
+    var outcome = try benchReplay(gpa, std.testing.io, w, prep.trace);
+    defer outcome.verdict.deinit();
+    try std.testing.expectEqual(Phase.replay, outcome.result.phase);
+    try std.testing.expectEqual(@as(u64, @intCast(prep.records * 3)), outcome.result.records);
+    try std.testing.expect(outcome.verdict.mismatch() == null);
+}
