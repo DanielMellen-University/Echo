@@ -118,13 +118,14 @@ rows with a 96-byte hexadecimal payload preview. Use `echo inspect` for
 larger traces. Decoding and comparing run in a local worker. The page does
 not send, store, export, or execute trace data.
 
-`zig build` followed by `node --test tests/browser_test.mjs` (after the
-browser build) tests the generated reader without any browser or npm
-dependency. The optional `node tests/browser_ui.mjs` Chromium smoke
-requires an existing Playwright installation and browser; set
-`ECHO_PLAYWRIGHT_MODULE` or `ECHO_CHROMIUM_EXECUTABLE` if installed on
-a nondefault path. It opens the generated file offline and uses only
-synthetic traces.
+CI runs `zig build`, `zig build browser`, and
+`node --test tests/browser_test.mjs` to check the generated WASM reader
+without a browser or npm dependency. To exercise the actual interface
+locally, run `node tests/browser_ui.mjs` after both builds. This optional
+Chromium smoke is not run by hosted CI and needs an existing Playwright
+installation and browser. Set `ECHO_PLAYWRIGHT_MODULE` or
+`ECHO_CHROMIUM_EXECUTABLE` for nondefault paths. The smoke opens the
+generated file offline with synthetic traces.
 
 ## Replay speed benchmarks
 
