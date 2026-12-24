@@ -398,3 +398,35 @@ test "writeReport prints workload, trace, and one line per phase" {
     try std.testing.expect(std.mem.indexOf(u8, text, "bench compare:") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "report only, no pass or fail threshold") != null);
 }
+
+/// The only speed assertion anywhere, and deliberately not a real
+/// threshold: 100 records per second is orders of magnitude below a
+/// healthy run on any hardware, so crossing it means a hang or a
+/// pathological regression, never CI noise. Everything above this floor
+/// is report-only.
+pub const generous_floor_records_per_sec: f64 = 100;
+
+pub fn meetsGenerousFloor(report: Report) bool {
+    for (report.phases()) |p| {
+        // Too fast for the clock to measure counts as passing.
+        if (p.elapsed_ns == 0) continue;
+        if (p.recordsPerSecond() < generous_floor_records_per_sec) return false;
+    }
+    return true;
+}
+
+test "generous floor accepts healthy speeds and rejects a crawl" {
+    const healthy: PhaseResult = .{ .phase = .record, .iterations = 1, .records = 5000, .bytes = 1, .elapsed_ns = std.time.ns_per_ms };
+    const crawl: PhaseResult = .{ .phase = .record, .iterations = 1, .records = 10, .bytes = 1, .elapsed_ns = std.time.ns_per_s };
+    var report: Report = .{
+        .workload = .default,
+        .records_per_iteration = 5000,
+        .trace_bytes = 1,
+        .record = healthy,
+        .replay = healthy,
+        .compare = healthy,
+    };
+    try std.testing.expect(meetsGenerousFloor(report));
+    report.replay = crawl;
+    try std.testing.expect(!meetsGenerousFloor(report));
+}
