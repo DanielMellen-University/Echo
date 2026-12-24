@@ -186,6 +186,12 @@ test "dispatcher handles version, help, subcommand help, and unknown command" {
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo view") != null);
 
     out_buf.clearRetainingCapacity();
+    const c_help_bench = try run(gpa, io, &.{ "echo", "help", "bench" }, "1.0.0", &out_buf.writer, &err_buf.writer);
+    try std.testing.expectEqual(exit.ok, c_help_bench);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo bench") != null);
+    try std.testing.expect(std.mem.indexOf(u8, usage, "bench     Measure record, replay, and compare throughput") != null);
+
+    out_buf.clearRetainingCapacity();
     const c_help = try run(gpa, io, &.{ "echo", "help", "record" }, "1.0.0", &out_buf.writer, &err_buf.writer);
     try std.testing.expectEqual(exit.ok, c_help);
     try std.testing.expect(std.mem.indexOf(u8, out_buf.written(), "Usage: echo record") != null);
