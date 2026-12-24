@@ -258,13 +258,14 @@ Exit codes match the other commands. Viewing one trace exits 0, 3, or 4 by its r
 
 Linux and Windows, on the same pinned Zig version, must produce byte identical transcripts for the checked-in trace and for a fresh recording of the fixture seed, and must report the same first mismatch at tick 6 with the same expected and actual details.
 
-## Out of v1
+## Scope of 2.0.0
 
-- Compression and a whole file digest. SHA-256 is used only for checkpoint digests.
-- Floating point simulation or canonical float encoding.
-- A Relic runner, public bytecode format or verifier, and untrusted code isolation.
-- Transparent replay of arbitrary programs, OS calls, or thread schedules.
-- Live telemetry, network transport, hosted storage, and a viewer.
+Compression, canonical floating point, trusted local Relic replay, and
+local viewers were outside 1.0.0 and are now implemented. Echo still does
+not define a public bytecode format, isolate untrusted programs, capture
+arbitrary OS calls or thread schedules, or provide live network telemetry,
+remote transport, or hosted storage. Digests detect integrity problems;
+they do not authenticate who wrote a file.
 
 
 ## Compatibility
