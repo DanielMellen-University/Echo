@@ -9,13 +9,13 @@ The built-in demo is a seeded job queue. You record one run, replay it to confir
 - [BACKLOG.md](BACKLOG.md) tracks the v1 milestones.
 - [CHANGELOG.md](CHANGELOG.md) lists changes by release, and [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md) has the 1.0.0 release notes.
 
-## What v1 includes
+## What Echo 2.0.0 includes
 
 - A Zig library and a CLI with `record`, `inspect`, `replay`, `compare`, `view`, and `bench` commands.
-- A binary trace format that does not depend on Zig: fixed-width little-endian fields, explicit lengths, a CRC-32C after every chunk, and a terminal record that marks a clean close.
-- A reader that classifies every trace as complete, incomplete, or corrupt without skipping ahead, plus chunk index rebuild over the verified prefix.
-- Replay on a virtual clock through the seeded job queue adapter, using SplitMix64 for randomness and integer time only.
-- Comparison of two traces or transcripts that reports the earliest tick where event order, observation bytes, or SHA-256 checkpoint digests differ.
+- Two binary containers: format 1.0 is unchanged and remains the default; format 2.0 adds raw-DEFLATE compression and an integrity digest. Both use the same event layout.
+- Three replay producers: the integer job queue, the canonical floating-point Orbit demo, and trusted local Relic programs.
+- Bounded-memory inspection and optional streaming replay. Compare complete traces with matching schemas, including a format 1.0 trace and a format 2.0 trace, to locate their first mismatch.
+- Terminal and offline browser viewers for events, checkpoints and the first mismatch. The bounded synthetic reader corpus and throughput report exercise different parts of the tool.
 
 ## Build and test
 
