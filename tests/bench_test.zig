@@ -37,3 +37,22 @@ test "benchmark report prints the CI line format" {
     try std.testing.expect(std.mem.indexOf(u8, text, "records_per_sec=") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "mib_per_sec=") != null);
 }
+
+test "fixed workload shape clears the generous floor" {
+    // Same seed, ticks, and jobs as the CI workload, fewer iterations so
+    // the test suite stays fast. The floor is report-only insurance
+    // against a hang or pathological regression, not a speed threshold:
+    // see docs/benchmarks.md.
+    const gpa = std.testing.allocator;
+    var w = bench.Workload.default;
+    w.iterations = 2;
+    const report = try bench.run(gpa, std.testing.io, w);
+    var buf: std.Io.Writer.Allocating = .init(gpa);
+    defer buf.deinit();
+    try bench.writeReport(report, &buf.writer);
+    std.debug.print("\n{s}", .{buf.written()});
+    try std.testing.expect(bench.meetsGenerousFloor(report));
+    for (report.phases()) |p| {
+        try std.testing.expect(p.recordsPerSecond() > bench.generous_floor_records_per_sec);
+    }
+}
