@@ -471,3 +471,27 @@ test "view returns exact exit codes on incomplete and corrupt fixtures" {
     try std.testing.expectEqual(@as(u8, 2), usage.code);
     try expectContains(usage.stderr, "missing required trace path");
 }
+
+test "bench prints record, replay, and compare throughput lines" {
+    const gpa = std.testing.allocator;
+    var out = try runEcho(gpa, &.{ "bench", "--ticks", "100", "--jobs", "20", "--iterations", "2" });
+    defer out.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), out.code);
+    try expectContains(out.stdout, "bench workload: seed=6 ticks=100 jobs=20 iterations=2\n");
+    try expectContains(out.stdout, "bench record:");
+    try expectContains(out.stdout, "bench replay:");
+    try expectContains(out.stdout, "bench compare:");
+    try expectContains(out.stdout, "records_per_sec=");
+    try expectContains(out.stdout, "report only, no pass or fail threshold");
+
+    var help = try runEcho(gpa, &.{ "help", "bench" });
+    defer help.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 0), help.code);
+    try expectContains(help.stdout, "Usage: echo bench");
+    try expectContains(help.stdout, "--iterations");
+
+    var bad = try runEcho(gpa, &.{ "bench", "--iterations", "0" });
+    defer bad.deinit(gpa);
+    try std.testing.expectEqual(@as(u8, 2), bad.code);
+    try expectContains(bad.stderr, "--iterations must be at least 1");
+}
