@@ -240,7 +240,10 @@ Simulations may use floating point when every float in a payload or checkpoint u
 ```sh
 ./zig-out/bin/echo record --out orbit.echo --demo orbit
 ./zig-out/bin/echo replay orbit.echo
-./zig-out/bin/echo compare orbit.echo orbit.echo
+./zig-out/bin/echo record --out orbit-diverged.echo --demo orbit --format 2 --reverse-tie-at 5
+./zig-out/bin/echo compare orbit.echo orbit-diverged.echo
 ```
+
+The comparison exits with code 1 at tick 5. For Orbit, the switch reverses the impulse at that tick rather than changing job queue tie breaking. Both recordings must use Orbit's schema.
 
 See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.
