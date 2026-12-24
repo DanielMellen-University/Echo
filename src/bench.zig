@@ -10,6 +10,8 @@
 
 const std = @import("std");
 const Io = std.Io;
+const format = @import("format.zig");
+const replay = @import("replay.zig");
 
 /// Fixed default workload. Changing these numbers changes what CI prints,
 /// so treat them as part of the benchmark definition, not tuning knobs.
@@ -150,4 +152,60 @@ test "stopwatch elapsed time is non-negative and grows" {
     for (0..100_000) |i| sink +%= i;
     std.mem.doNotOptimizeAway(sink);
     try std.testing.expect(sw.elapsedNs() > 0);
+}
+
+/// The fixed workload materialized once, outside the timed phases: one
+/// encoded trace plus the record count every phase must reproduce.
+const Prepared = struct {
+    trace: []u8,
+    records: usize,
+
+    fn deinit(self: *Prepared, gpa: std.mem.Allocator) void {
+        gpa.free(self.trace);
+        self.* = undefined;
+    }
+};
+
+fn prepare(gpa: std.mem.Allocator, w: Workload) !Prepared {
+    var rec = try replay.record(gpa, .{ .seed = w.seed, .ticks = w.ticks, .jobs = w.jobs });
+    defer rec.deinit();
+    const trace = try replay.encode(gpa, rec, w.seed);
+    return .{ .trace = trace, .records = rec.items().len };
+}
+
+/// Times recording plus encoding: each iteration runs the seeded job
+/// queue from scratch and encodes the complete trace, which is the work
+/// `echo record` does before writing the file.
+fn benchRecord(gpa: std.mem.Allocator, io: Io, w: Workload, expected: Prepared) !PhaseResult {
+    var records: u64 = 0;
+    var bytes: u64 = 0;
+    const sw = Stopwatch.init(io);
+    for (0..w.iterations) |_| {
+        var rec = try replay.record(gpa, .{ .seed = w.seed, .ticks = w.ticks, .jobs = w.jobs });
+        defer rec.deinit();
+        const encoded = try replay.encode(gpa, rec, w.seed);
+        defer gpa.free(encoded);
+        if (rec.items().len != expected.records or encoded.len != expected.trace.len)
+            return error.BenchmarkMismatch;
+        records += rec.items().len;
+        bytes += encoded.len;
+    }
+    return .{
+        .phase = .record,
+        .iterations = w.iterations,
+        .records = records,
+        .bytes = bytes,
+        .elapsed_ns = sw.elapsedNs(),
+    };
+}
+
+test "record phase reproduces the prepared workload every iteration" {
+    const gpa = std.testing.allocator;
+    const w: Workload = .{ .ticks = 40, .jobs = 8, .iterations = 3 };
+    var prep = try prepare(gpa, w);
+    defer prep.deinit(gpa);
+    const r = try benchRecord(gpa, std.testing.io, w, prep);
+    try std.testing.expectEqual(Phase.record, r.phase);
+    try std.testing.expectEqual(@as(u64, @intCast(prep.records * 3)), r.records);
+    try std.testing.expectEqual(@as(u64, @intCast(prep.trace.len * 3)), r.bytes);
 }
