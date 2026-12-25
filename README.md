@@ -146,9 +146,9 @@ flowchart LR
 | `tests/` | Codec, replay, CLI, format 2.0, benchmark, and reader-corpus tests |
 | `fixtures/` | Checked-in traces from an independent Python encoder, with expected results |
 
-## View a trace in the terminal
+## Terminal viewer
 
-`echo view` lists a trace by tick, with checkpoints shown in place:
+`echo view` lists a trace by tick, with checkpoints shown in place. It is the quickest way to look at what happened around a mismatch:
 
 ```sh
 ./zig-out/bin/echo view clean.echo
