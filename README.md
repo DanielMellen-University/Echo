@@ -43,7 +43,7 @@ The last command prints `echo 2.0.0 (trace format 1.0)`. The format number is th
 
 ## First-run demo
 
-Record the default demo seed (seed 6, 12 ticks, 8 jobs), inspect the trace and its rebuilt chunk index, and replay it:
+The built-in demo is a job queue driven by a fixed seed (seed 6, 12 ticks, 8 jobs), so every machine records the same trace. Record it, inspect the file and its rebuilt chunk index, and replay it against the checked-in transcript:
 
 ```sh
 ./zig-out/bin/echo record --out clean.echo --transcript clean.transcript
@@ -59,7 +59,7 @@ Reproduce the controlled tick-6 divergence where the scheduler picks the second 
 ./zig-out/bin/echo compare clean.echo diverged.echo
 ```
 
-Both `replay clean.echo --reverse-tie-at 6` and `compare clean.echo diverged.echo` exit with code `1` and report:
+Note the `final_checkpoint` in both recordings: it is the same. The runs part ways at tick 6 and converge again, which is exactly the case a final-state comparison cannot see. Both `replay clean.echo --reverse-tie-at 6` and `compare clean.echo diverged.echo` exit with code `1` and report:
 
 ```text
 result: mismatch
