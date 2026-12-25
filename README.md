@@ -1,25 +1,30 @@
 # Echo
 
-Echo is a standalone trace recorder, inspector, and deterministic replay tool written in Zig. It records what a simulation did as a binary trace file, replays that trace on a virtual clock, and reports the first tick where a second run diverges from the recorded one.
+[![CI](https://github.com/DanielMellen-University/Echo/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielMellen-University/Echo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/DanielMellen-University/Echo)](https://github.com/DanielMellen-University/Echo/releases)
 
-The built-in demo is a seeded job queue. You record one run, replay it to confirm identical per-tick state checkpoints, then flip one tie-breaking decision at tick 6 and watch Echo pin the earliest mismatch even though the two runs converge again by the final tick.
+Echo records a simulation run to a binary trace file, replays the trace on a virtual clock, and reports the first tick where a second run stops matching the recorded one. It is a Zig library plus a command line tool, with no dependencies beyond Zig itself.
 
-- [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
-- [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
-- [BACKLOG.md](BACKLOG.md) tracks the milestones.
-- [Echo 2.0.0 notes](docs/releases/v2.0.0.md) explain how to upgrade. See the [changelog](CHANGELOG.md) and [1.0.0 notes](docs/releases/v1.0.0.md) for earlier behavior.
+The problem it solves: two runs can end in the same final state and still have taken different paths to get there. Comparing only the end result misses that. Echo stores a state checkpoint for every tick, so a comparison can point at the earliest tick that differed, and show the records on both sides of it.
 
-## What Echo 2.0.0 includes
+![Echo comparing two traces and reporting the first mismatch at tick 6](docs/demo.png)
 
-- A Zig library and a CLI with `record`, `inspect`, `replay`, `compare`, `view`, and `bench` commands.
-- Two binary containers: format 1.0 is unchanged and remains the default; format 2.0 adds raw-DEFLATE compression and an integrity digest. Both use the same event layout.
-- Three replay producers: the integer job queue, the canonical floating-point Orbit demo, and trusted local Relic programs.
-- Bounded-memory inspection and optional streaming replay. Compare complete traces with matching schemas, including a format 1.0 trace and a format 2.0 trace, to locate their first mismatch.
-- Terminal and offline browser viewers for events, checkpoints and the first mismatch. The bounded synthetic reader corpus and throughput report exercise different parts of the tool.
+The screenshot is a real run of the built-in demo: one recording of a seeded job queue, a second recording with one scheduler decision flipped at tick 6, and the comparison. Both runs end at the same final checkpoint, so an end-state check would call them identical. Regenerate it with `python3 docs/make-demo.py` after `zig build`.
 
-## Build and test
+## Features
 
-You need Zig 0.17.1. CI runs the same version on Linux and Windows.
+- Record, inspect, replay, compare, and view traces from one CLI, or use the same code as a Zig library.
+- A checkpoint for every tick, so comparisons report the first differing tick with the records from both runs, not just a pass or fail.
+- Two trace containers with the same event layout: format 1.0 (the default) and format 2.0, which adds DEFLATE compression and a SHA-256 integrity digest. A 1.0 trace and a 2.0 trace can be compared against each other.
+- Three things to record: a seeded integer job queue, a floating-point orbit simulation, and trusted local Relic programs.
+- Inspection and replay that stream large traces in bounded memory instead of loading the whole file.
+- Two viewers: an interactive terminal viewer, and a single offline HTML page that opens traces in a browser with no server.
+- Reader errors are classified, not just reported: incomplete and corrupt traces exit with distinct codes and name the offset where verification stopped.
+
+## Quick start
+
+You need Zig 0.17.1, the version CI uses on Linux and Windows. There are no other dependencies to fetch.
 
 ```sh
 git clone https://github.com/DanielMellen-University/Echo.git
@@ -29,9 +34,11 @@ zig build test
 ./zig-out/bin/echo version
 ```
 
+The last command prints `echo 2.0.0 (trace format 1.0)`. The format number is the default recording format, not the program version; see [Trace formats](#trace-formats). On Windows the binary is `.\zig-out\bin\echo.exe`.
+
 ## First-run demo
 
-Record the default demo seed (seed 6, 12 ticks, 8 jobs), inspect the trace and its rebuilt chunk index, and replay it:
+The built-in demo is a job queue driven by a fixed seed (seed 6, 12 ticks, 8 jobs), so every machine records the same trace. Record it, inspect the file and its rebuilt chunk index, and replay it against the checked-in transcript:
 
 ```sh
 ./zig-out/bin/echo record --out clean.echo --transcript clean.transcript
@@ -47,7 +54,7 @@ Reproduce the controlled tick-6 divergence where the scheduler picks the second 
 ./zig-out/bin/echo compare clean.echo diverged.echo
 ```
 
-Both `replay clean.echo --reverse-tie-at 6` and `compare clean.echo diverged.echo` exit with code `1` and report:
+Note the `final_checkpoint` in both recordings: it is the same. The runs part ways at tick 6 and converge again, which is exactly the case a final-state comparison cannot see. Both `replay clean.echo --reverse-tie-at 6` and `compare clean.echo diverged.echo` exit with code `1` and report:
 
 ```text
 result: mismatch
@@ -63,9 +70,80 @@ You can also inspect the checked-in incomplete and corrupt fixtures to see the r
 ./zig-out/bin/echo inspect fixtures/bad-checksum.echo
 ```
 
-## View a trace in the terminal
+## Commands
 
-`echo view` lists a trace by tick, with checkpoints shown in place:
+| Command | What it does |
+| --- | --- |
+| `record` | Run a producer and write a trace file |
+| `inspect` | Classify a trace (complete, incomplete, corrupt) and print its summary or chunk index |
+| `replay` | Re-run a producer against a trace and verify every checkpoint |
+| `compare` | Compare two traces, or two transcripts, and report the first mismatch |
+| `view` | List a trace by tick in the terminal, marking the first mismatch |
+| `bench` | Measure record, replay, and compare throughput (report only, no pass mark) |
+| `version` | Print the Echo version and the default trace format |
+| `help` | Print help for the tool or one command |
+
+Run `echo help <command>` for the options of a single command.
+
+## What is in a trace
+
+A trace is a header plus a stream of records grouped into chunks. Each record is one of three kinds:
+
+- **Inputs**: what the simulation was given at a tick, such as a job arriving.
+- **Observations**: what the simulation did, such as a job starting or finishing.
+- **Checkpoints**: a SHA-256 digest of the simulation state at the end of a tick.
+
+Replay re-runs the producer on a virtual clock, feeding it the recorded inputs, and checks each checkpoint as it goes. The first checkpoint that does not match is the first tick where the rerun diverged. Compare does the same check between two trace files, without running anything. [DESIGN.md](DESIGN.md) specifies the byte layout, the replay rules, and the exit codes.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph producers [Producers]
+        JQ[jobqueue.zig<br/>seeded job queue]
+        OR[orbit.zig<br/>floating-point demo]
+        RE[relic/<br/>trusted local programs]
+    end
+    subgraph core [Core]
+        RP[replay/<br/>virtual clock, compare]
+        FM[format/<br/>codec, reader, writer]
+    end
+    CLI[cli/<br/>record, inspect, replay,<br/>compare, view, bench]
+    TR[(.echo trace file<br/>format 1.0 or 2.0)]
+    TV[viewer/<br/>terminal viewer]
+    BW[browser_wasm.zig + browser/<br/>offline HTML viewer]
+
+    JQ --> RP
+    OR --> RP
+    RE --> RP
+    RP --> FM
+    FM --> TR
+    CLI --> RP
+    CLI --> FM
+    TR --> TV
+    TR --> BW
+```
+
+`src/root.zig` is the library entry point and re-exports each part. The CLI in `src/cli/` is a thin layer over the library: argument parsing, file handling, output formatting, and exit codes. The browser viewer compiles the same format reader to WebAssembly, so the page and the CLI classify a file the same way.
+
+### Module map
+
+| Path | Responsibility |
+| --- | --- |
+| `src/format/` | Trace layout, chunk codec, writer, in-memory and streaming readers, chunk index, format 2.0 compression and digest |
+| `src/replay/` | Virtual clock, recording, replay, streaming replay, comparison, transcripts |
+| `src/jobqueue.zig`, `src/orbit.zig` | The two built-in producers |
+| `src/relic/` | Recording and verifying trusted local Relic programs |
+| `src/viewer/` | Terminal viewer model, key handling, and rendering |
+| `src/cli/` | One file per command, plus argument parsing and exit codes |
+| `src/browser_wasm.zig`, `browser/` | The offline browser viewer and its WASM reader |
+| `src/bench.zig` | Throughput measurement behind `echo bench` |
+| `tests/` | Codec, replay, CLI, format 2.0, benchmark, and reader-corpus tests |
+| `fixtures/` | Checked-in traces from an independent Python encoder, with expected results |
+
+## Terminal viewer
+
+`echo view` lists a trace by tick, with checkpoints shown in place. It is the quickest way to look at what happened around a mismatch:
 
 ```sh
 ./zig-out/bin/echo view clean.echo
@@ -95,7 +173,7 @@ Without a terminal on stdin and stdout, or with `--static`, the whole listing pr
 
 Format 1.0 and format 2.0 traces both open, including one of each in a comparison. An incomplete or corrupt trace lists its verified prefix and exits with code `3` or `4`. With `--compare`, both traces must be complete with matching schema, like `compare`, and a divergence exits with code `1` after you quit the viewer.
 
-## View a trace in a browser offline
+## Browser viewer (offline)
 
 Build the standalone page with Zig 0.17.1, then open
 `zig-out/share/echo-viewer.html` directly in a current browser:
@@ -118,23 +196,14 @@ rows with a 96-byte hexadecimal payload preview. Use `echo inspect` for
 larger traces. Decoding and comparing run in a local worker. The page does
 not send, store, export, or execute trace data.
 
-CI runs `zig build`, `zig build browser`, and
-`node --test tests/browser_test.mjs` to check the generated WASM reader
-without a browser or npm dependency. To exercise the actual interface
-locally, run `node tests/browser_ui.mjs` after both builds. This optional
-Chromium smoke is not run by hosted CI and needs an existing Playwright
-installation and browser. Set `ECHO_PLAYWRIGHT_MODULE` or
-`ECHO_CHROMIUM_EXECUTABLE` for nondefault paths. The smoke opens the
-generated file offline with synthetic traces.
+CI checks the generated WASM reader with `node --test tests/browser_test.mjs`, no browser or npm dependency needed. A separate Chromium smoke test of the page itself (`node tests/browser_ui.mjs`) runs locally only, because it needs an existing Playwright installation; set `ECHO_PLAYWRIGHT_MODULE` or `ECHO_CHROMIUM_EXECUTABLE` for nondefault paths.
 
-## Replay speed benchmarks
+## Benchmarks
 
 `echo bench` measures record, replay, and compare throughput on a fixed
 seeded job queue workload (seed 6, 2000 ticks, 500 jobs, 20 iterations per
 phase) and prints one line per phase. The CI test step runs the benchmark
-tests on Linux and Windows and prints the same lines in the log. It is
-report-only: there is no pass or fail speed
-threshold, because shared CI runners are too noisy for one.
+tests on Linux and Windows and prints the same lines in the log. It is report-only: there is no pass or fail speed threshold, because shared CI runners are too noisy for one. Treat the numbers as a rough sense of scale, not a promise.
 
 ```sh
 zig build bench -Doptimize=ReleaseFast
@@ -146,6 +215,8 @@ the output, and what each phase includes.
 
 ## Exit codes
 
+The codes are part of the interface, so scripts can tell a mismatch from a damaged file without parsing output.
+
 | Code | Meaning |
 | --- | --- |
 | 0 | Success or runs match |
@@ -155,9 +226,9 @@ the output, and what each phase includes.
 | 4 | Corrupt trace, schema mismatch, or invalid transcript |
 | 5 | I/O error or out of memory |
 
-## Shared fixtures
+## Testing and fixtures
 
-The fixtures in `fixtures/` were written by `tools/gen_fixtures.py`, an independent Python reference encoder. To regenerate them and verify nothing changed:
+`zig build test` runs the unit and integration tests. The trace fixtures in `fixtures/` were written by `tools/gen_fixtures.py`, a separate Python encoder that shares no code with the Zig reader, so a format bug has to be made twice, the same way, to go unnoticed. To regenerate them and verify nothing changed:
 
 ```sh
 python3 tools/gen_fixtures.py
@@ -170,8 +241,7 @@ for the seed, limits, and failure diagnostics.
 
 ## Trace formats
 
-Echo reads both trace formats. Use `record --format 2` to compress the
-chunk stream with deflate and add a whole-file SHA-256 integrity digest.
+Echo reads both trace formats, and compare works across them. Use `record --format 2` to compress the chunk stream with deflate and add a whole-file SHA-256 integrity digest, which is worth it for traces you keep or send to someone.
 Without that option, recordings are format 1.0, which keeps the original
 layout. `echo version` prints `echo 2.0.0 (trace format 1.0)` because
 1.0 is still the default for recording; `inspect` reports the version of
@@ -185,10 +255,9 @@ to replay it. See [Format 2.0](DESIGN.md#format-20).
 ./zig-out/bin/echo compare clean.echo compact.echo
 ```
 
-## Inspect and replay large traces
+## Large traces
 
-`echo inspect` reads verified chunks from a seekable file rather than
-loading the whole trace into memory. `--index` scans again to print the
+`echo inspect` reads verified chunks from a seekable file rather than loading the whole trace into memory, so checking a big file does not need RAM to match. `--index` scans again to print the
 rows after the count. Format 1.0 and 2.0 preserve the same status, offsets
 and digest reporting, including on a truncated or corrupt trace.
 
@@ -218,7 +287,26 @@ file unchanged during these passes. The format's existing 16 MiB chunk and
 | Read events interactively or compare two complete traces | `view` or `compare`; allow memory for the traces |
 | Inspect a small trace without a native binary | Build the offline browser viewer and select the local file |
 
-## Record and replay a Relic program
+## Producers
+
+A producer is the thing being recorded. Echo ships three: the seeded job queue used in the demo above, the Orbit simulation below, and a runner for trusted local Relic programs. Replay needs the same producer that made the trace; compare does not run anything and only needs two traces with matching schemas.
+
+### Orbit: floating point, recorded exactly
+
+Simulations may use floating point when every float in a payload or checkpoint uses the canonical encoding: little endian IEEE 754 bits, every NaN normalized to the canonical quiet NaN, and -0.0 normalized to +0.0. The orbit demo is a floating-point simulation built that way, with bodies on springs integrated using only addition and multiplication by exact binary constants, so its checkpoints match on Linux and Windows.
+
+```sh
+./zig-out/bin/echo record --out orbit.echo --demo orbit
+./zig-out/bin/echo replay orbit.echo
+./zig-out/bin/echo record --out orbit-diverged.echo --demo orbit --format 2 --reverse-tie-at 5
+./zig-out/bin/echo compare orbit.echo orbit-diverged.echo
+```
+
+The comparison exits with code 1 at tick 5. For Orbit, the switch reverses the impulse at that tick rather than changing job queue tie breaking. Both recordings must use Orbit's schema.
+
+See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.
+
+### Relic programs
 
 Use a trusted Relic 1.0.53 executable; the build's source revision is pinned in [src/relic/PIN](src/relic/PIN). The runner works with single-file programs and their standard library imports. Make an example file named `example.relic`:
 
@@ -238,27 +326,26 @@ Create a file named `input.txt` containing one line, then run:
 
 On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains a source fingerprint, not the source file or interpreter path. It does contain the literal arguments, stdin, stdout, stderr, and exit code; do not share it or its transcript without checking those fields. Echo runs your chosen program with your permissions, not in a security sandbox. Comparing two existing Relic traces does not run either program.
 
-## Out of v1
+## Limits
 
-- A bytecode format or security sandbox.
-- Replaying arbitrary programs, OS calls, or thread schedules.
-- Live telemetry, network transport, and hosted storage.
+Echo records the three producers above, and that is the scope. In particular:
+
+- It does not record arbitrary programs, OS calls, or thread schedules. A new kind of simulation needs a producer written for it.
+- Relic recording runs your chosen program with your permissions. It is not a sandbox, and a Relic trace contains the literal arguments, stdin, stdout, and stderr, so check a trace before sharing it.
+- `view` and `compare` load traces into memory. Use `inspect` and `replay --stream` for files too large for that.
+- The browser viewer caps each file at 8 MiB on disk (16 MiB decoded). Larger traces belong in the CLI.
+- Streaming replay needs the input file to stay unchanged while it runs, and simulation state is capped (for example 262,144 waiting job-queue jobs); past a cap it exits with code 4 instead of guessing.
+- Benchmarks are report-only, with no speed threshold.
+- There is no live telemetry, network transport, or hosted storage. A trace is a file you keep.
+
+## Further reading
+
+- [DESIGN.md](DESIGN.md): the trace format, replay rules, CLI commands, and exit codes, specified in full.
+- [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md): what changed in 2.0.0 and how to upgrade; see also the [changelog](CHANGELOG.md) and the [1.0.0 notes](docs/releases/v1.0.0.md).
+- [fixtures/README.md](fixtures/README.md): the shared fixtures and their expected results.
+- [docs/benchmarks.md](docs/benchmarks.md): how to run and read `echo bench`.
+- [BACKLOG.md](BACKLOG.md): milestones and what is planned next.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
-
-## Floating point and the orbit demo
-
-Simulations may use floating point when every float in a payload or checkpoint uses the canonical encoding: little endian IEEE 754 bits, every NaN normalized to the canonical quiet NaN, and -0.0 normalized to +0.0. The orbit demo is a floating-point simulation built that way, with bodies on springs integrated using only addition and multiplication by exact binary constants, so its checkpoints match on Linux and Windows.
-
-```sh
-./zig-out/bin/echo record --out orbit.echo --demo orbit
-./zig-out/bin/echo replay orbit.echo
-./zig-out/bin/echo record --out orbit-diverged.echo --demo orbit --format 2 --reverse-tie-at 5
-./zig-out/bin/echo compare orbit.echo orbit-diverged.echo
-```
-
-The comparison exits with code 1 at tick 5. For Orbit, the switch reverses the impulse at that tick rather than changing job queue tie breaking. Both recordings must use Orbit's schema.
-
-See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.
+MIT, see [LICENSE](LICENSE). Use it, fork it, or lift the trace format for your own tool.
