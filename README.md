@@ -75,6 +75,16 @@ You can also inspect the checked-in incomplete and corrupt fixtures to see the r
 ./zig-out/bin/echo inspect fixtures/bad-checksum.echo
 ```
 
+## What is in a trace
+
+A trace is a header plus a stream of records grouped into chunks. Each record is one of three kinds:
+
+- **Inputs**: what the simulation was given at a tick, such as a job arriving.
+- **Observations**: what the simulation did, such as a job starting or finishing.
+- **Checkpoints**: a SHA-256 digest of the simulation state at the end of a tick.
+
+Replay re-runs the producer on a virtual clock, feeding it the recorded inputs, and checks each checkpoint as it goes. The first checkpoint that does not match is the first tick where the rerun diverged. Compare does the same check between two trace files, without running anything. [DESIGN.md](DESIGN.md) specifies the byte layout, the replay rules, and the exit codes.
+
 ## View a trace in the terminal
 
 `echo view` lists a trace by tick, with checkpoints shown in place:
