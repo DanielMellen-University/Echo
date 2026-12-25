@@ -349,4 +349,4 @@ Echo records the three producers above, and that is the scope. In particular:
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Use it, fork it, or lift the trace format for your own tool.
