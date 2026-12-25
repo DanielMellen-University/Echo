@@ -131,6 +131,21 @@ flowchart LR
 
 `src/root.zig` is the library entry point and re-exports each part. The CLI in `src/cli/` is a thin layer over the library: argument parsing, file handling, output formatting, and exit codes. The browser viewer compiles the same format reader to WebAssembly, so the page and the CLI classify a file the same way.
 
+### Module map
+
+| Path | Responsibility |
+| --- | --- |
+| `src/format/` | Trace layout, chunk codec, writer, in-memory and streaming readers, chunk index, format 2.0 compression and digest |
+| `src/replay/` | Virtual clock, recording, replay, streaming replay, comparison, transcripts |
+| `src/jobqueue.zig`, `src/orbit.zig` | The two built-in producers |
+| `src/relic/` | Recording and verifying trusted local Relic programs |
+| `src/viewer/` | Terminal viewer model, key handling, and rendering |
+| `src/cli/` | One file per command, plus argument parsing and exit codes |
+| `src/browser_wasm.zig`, `browser/` | The offline browser viewer and its WASM reader |
+| `src/bench.zig` | Throughput measurement behind `echo bench` |
+| `tests/` | Codec, replay, CLI, format 2.0, benchmark, and reader-corpus tests |
+| `fixtures/` | Checked-in traces from an independent Python encoder, with expected results |
+
 ## View a trace in the terminal
 
 `echo view` lists a trace by tick, with checkpoints shown in place:
