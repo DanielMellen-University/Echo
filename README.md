@@ -178,7 +178,7 @@ Without a terminal on stdin and stdout, or with `--static`, the whole listing pr
 
 Format 1.0 and format 2.0 traces both open, including one of each in a comparison. An incomplete or corrupt trace lists its verified prefix and exits with code `3` or `4`. With `--compare`, both traces must be complete with matching schema, like `compare`, and a divergence exits with code `1` after you quit the viewer.
 
-## View a trace in a browser offline
+## Browser viewer (offline)
 
 Build the standalone page with Zig 0.17.1, then open
 `zig-out/share/echo-viewer.html` directly in a current browser:
@@ -201,14 +201,7 @@ rows with a 96-byte hexadecimal payload preview. Use `echo inspect` for
 larger traces. Decoding and comparing run in a local worker. The page does
 not send, store, export, or execute trace data.
 
-CI runs `zig build`, `zig build browser`, and
-`node --test tests/browser_test.mjs` to check the generated WASM reader
-without a browser or npm dependency. To exercise the actual interface
-locally, run `node tests/browser_ui.mjs` after both builds. This optional
-Chromium smoke is not run by hosted CI and needs an existing Playwright
-installation and browser. Set `ECHO_PLAYWRIGHT_MODULE` or
-`ECHO_CHROMIUM_EXECUTABLE` for nondefault paths. The smoke opens the
-generated file offline with synthetic traces.
+CI checks the generated WASM reader with `node --test tests/browser_test.mjs`, no browser or npm dependency needed. A separate Chromium smoke test of the page itself (`node tests/browser_ui.mjs`) runs locally only, because it needs an existing Playwright installation; set `ECHO_PLAYWRIGHT_MODULE` or `ECHO_CHROMIUM_EXECUTABLE` for nondefault paths.
 
 ## Replay speed benchmarks
 
