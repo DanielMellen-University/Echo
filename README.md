@@ -203,14 +203,12 @@ not send, store, export, or execute trace data.
 
 CI checks the generated WASM reader with `node --test tests/browser_test.mjs`, no browser or npm dependency needed. A separate Chromium smoke test of the page itself (`node tests/browser_ui.mjs`) runs locally only, because it needs an existing Playwright installation; set `ECHO_PLAYWRIGHT_MODULE` or `ECHO_CHROMIUM_EXECUTABLE` for nondefault paths.
 
-## Replay speed benchmarks
+## Benchmarks
 
 `echo bench` measures record, replay, and compare throughput on a fixed
 seeded job queue workload (seed 6, 2000 ticks, 500 jobs, 20 iterations per
 phase) and prints one line per phase. The CI test step runs the benchmark
-tests on Linux and Windows and prints the same lines in the log. It is
-report-only: there is no pass or fail speed
-threshold, because shared CI runners are too noisy for one.
+tests on Linux and Windows and prints the same lines in the log. It is report-only: there is no pass or fail speed threshold, because shared CI runners are too noisy for one. Treat the numbers as a rough sense of scale, not a promise.
 
 ```sh
 zig build bench -Doptimize=ReleaseFast
