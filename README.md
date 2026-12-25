@@ -17,13 +17,15 @@ The screenshot is a real run of the built-in demo: one recording of a seeded job
 - [BACKLOG.md](BACKLOG.md) tracks the milestones.
 - [Echo 2.0.0 notes](docs/releases/v2.0.0.md) explain how to upgrade. See the [changelog](CHANGELOG.md) and [1.0.0 notes](docs/releases/v1.0.0.md) for earlier behavior.
 
-## What Echo 2.0.0 includes
+## Features
 
-- A Zig library and a CLI with `record`, `inspect`, `replay`, `compare`, `view`, and `bench` commands.
-- Two binary containers: format 1.0 is unchanged and remains the default; format 2.0 adds raw-DEFLATE compression and an integrity digest. Both use the same event layout.
-- Three replay producers: the integer job queue, the canonical floating-point Orbit demo, and trusted local Relic programs.
-- Bounded-memory inspection and optional streaming replay. Compare complete traces with matching schemas, including a format 1.0 trace and a format 2.0 trace, to locate their first mismatch.
-- Terminal and offline browser viewers for events, checkpoints and the first mismatch. The bounded synthetic reader corpus and throughput report exercise different parts of the tool.
+- Record, inspect, replay, compare, and view traces from one CLI, or use the same code as a Zig library.
+- A checkpoint for every tick, so comparisons report the first differing tick with the records from both runs, not just a pass or fail.
+- Two trace containers with the same event layout: format 1.0 (the default) and format 2.0, which adds DEFLATE compression and a SHA-256 integrity digest. A 1.0 trace and a 2.0 trace can be compared against each other.
+- Three things to record: a seeded integer job queue, a floating-point orbit simulation, and trusted local Relic programs.
+- Inspection and replay that stream large traces in bounded memory instead of loading the whole file.
+- Two viewers: an interactive terminal viewer, and a single offline HTML page that opens traces in a browser with no server.
+- Reader errors are classified, not just reported: incomplete and corrupt traces exit with distinct codes and name the offset where verification stopped.
 
 ## Build and test
 
