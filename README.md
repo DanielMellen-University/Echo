@@ -100,6 +100,37 @@ A trace is a header plus a stream of records grouped into chunks. Each record is
 
 Replay re-runs the producer on a virtual clock, feeding it the recorded inputs, and checks each checkpoint as it goes. The first checkpoint that does not match is the first tick where the rerun diverged. Compare does the same check between two trace files, without running anything. [DESIGN.md](DESIGN.md) specifies the byte layout, the replay rules, and the exit codes.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph producers [Producers]
+        JQ[jobqueue.zig<br/>seeded job queue]
+        OR[orbit.zig<br/>floating-point demo]
+        RE[relic/<br/>trusted local programs]
+    end
+    subgraph core [Core]
+        RP[replay/<br/>virtual clock, compare]
+        FM[format/<br/>codec, reader, writer]
+    end
+    CLI[cli/<br/>record, inspect, replay,<br/>compare, view, bench]
+    TR[(.echo trace file<br/>format 1.0 or 2.0)]
+    TV[viewer/<br/>terminal viewer]
+    BW[browser_wasm.zig + browser/<br/>offline HTML viewer]
+
+    JQ --> RP
+    OR --> RP
+    RE --> RP
+    RP --> FM
+    FM --> TR
+    CLI --> RP
+    CLI --> FM
+    TR --> TV
+    TR --> BW
+```
+
+`src/root.zig` is the library entry point and re-exports each part. The CLI in `src/cli/` is a thin layer over the library: argument parsing, file handling, output formatting, and exit codes. The browser viewer compiles the same format reader to WebAssembly, so the page and the CLI classify a file the same way.
+
 ## View a trace in the terminal
 
 `echo view` lists a trace by tick, with checkpoints shown in place:
