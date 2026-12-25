@@ -12,7 +12,6 @@ The problem it solves: two runs can end in the same final state and still have t
 
 The screenshot is a real run of the built-in demo: one recording of a seeded job queue, a second recording with one scheduler decision flipped at tick 6, and the comparison. Both runs end at the same final checkpoint, so an end-state check would call them identical. Regenerate it with `python3 docs/make-demo.py` after `zig build`.
 
-
 ## Features
 
 - Record, inspect, replay, compare, and view traces from one CLI, or use the same code as a Zig library.
@@ -292,7 +291,7 @@ file unchanged during these passes. The format's existing 16 MiB chunk and
 
 A producer is the thing being recorded. Echo ships three: the seeded job queue used in the demo above, the Orbit simulation below, and a runner for trusted local Relic programs. Replay needs the same producer that made the trace; compare does not run anything and only needs two traces with matching schemas.
 
-## Orbit: floating point, recorded exactly
+### Orbit: floating point, recorded exactly
 
 Simulations may use floating point when every float in a payload or checkpoint uses the canonical encoding: little endian IEEE 754 bits, every NaN normalized to the canonical quiet NaN, and -0.0 normalized to +0.0. The orbit demo is a floating-point simulation built that way, with bodies on springs integrated using only addition and multiplication by exact binary constants, so its checkpoints match on Linux and Windows.
 
