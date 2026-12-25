@@ -8,6 +8,10 @@ Echo records a simulation run to a binary trace file, replays the trace on a vir
 
 The problem it solves: two runs can end in the same final state and still have taken different paths to get there. Comparing only the end result misses that. Echo stores a state checkpoint for every tick, so a comparison can point at the earliest tick that differed, and show the records on both sides of it.
 
+![Echo comparing two traces and reporting the first mismatch at tick 6](docs/demo.png)
+
+The screenshot is a real run of the built-in demo: one recording of a seeded job queue, a second recording with one scheduler decision flipped at tick 6, and the comparison. Both runs end at the same final checkpoint, so an end-state check would call them identical. Regenerate it with `python3 docs/make-demo.py` after `zig build`.
+
 - [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
 - [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
 - [BACKLOG.md](BACKLOG.md) tracks the milestones.
