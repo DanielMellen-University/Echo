@@ -12,10 +12,6 @@ The problem it solves: two runs can end in the same final state and still have t
 
 The screenshot is a real run of the built-in demo: one recording of a seeded job queue, a second recording with one scheduler decision flipped at tick 6, and the comparison. Both runs end at the same final checkpoint, so an end-state check would call them identical. Regenerate it with `python3 docs/make-demo.py` after `zig build`.
 
-- [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
-- [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
-- [BACKLOG.md](BACKLOG.md) tracks the milestones.
-- [Echo 2.0.0 notes](docs/releases/v2.0.0.md) explain how to upgrade. See the [changelog](CHANGELOG.md) and [1.0.0 notes](docs/releases/v1.0.0.md) for earlier behavior.
 
 ## Features
 
@@ -342,6 +338,14 @@ Echo records the three producers above, and that is the scope. In particular:
 - Streaming replay needs the input file to stay unchanged while it runs, and simulation state is capped (for example 262,144 waiting job-queue jobs); past a cap it exits with code 4 instead of guessing.
 - Benchmarks are report-only, with no speed threshold.
 - There is no live telemetry, network transport, or hosted storage. A trace is a file you keep.
+
+## Further reading
+
+- [DESIGN.md](DESIGN.md): the trace format, replay rules, CLI commands, and exit codes, specified in full.
+- [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md): what changed in 2.0.0 and how to upgrade; see also the [changelog](CHANGELOG.md) and the [1.0.0 notes](docs/releases/v1.0.0.md).
+- [fixtures/README.md](fixtures/README.md): the shared fixtures and their expected results.
+- [docs/benchmarks.md](docs/benchmarks.md): how to run and read `echo bench`.
+- [BACKLOG.md](BACKLOG.md): milestones and what is planned next.
 
 ## License
 
