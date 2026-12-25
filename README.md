@@ -1,8 +1,12 @@
 # Echo
 
-Echo is a standalone trace recorder, inspector, and deterministic replay tool written in Zig. It records what a simulation did as a binary trace file, replays that trace on a virtual clock, and reports the first tick where a second run diverges from the recorded one.
+[![CI](https://github.com/DanielMellen-University/Echo/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielMellen-University/Echo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/DanielMellen-University/Echo)](https://github.com/DanielMellen-University/Echo/releases)
 
-The built-in demo is a seeded job queue. You record one run, replay it to confirm identical per-tick state checkpoints, then flip one tie-breaking decision at tick 6 and watch Echo pin the earliest mismatch even though the two runs converge again by the final tick.
+Echo records a simulation run to a binary trace file, replays the trace on a virtual clock, and reports the first tick where a second run stops matching the recorded one. It is a Zig library plus a command line tool, with no dependencies beyond Zig itself.
+
+The problem it solves: two runs can end in the same final state and still have taken different paths to get there. Comparing only the end result misses that. Echo stores a state checkpoint for every tick, so a comparison can point at the earliest tick that differed, and show the records on both sides of it.
 
 - [DESIGN.md](DESIGN.md) specifies the trace file format, replay rules, CLI commands, and exit codes.
 - [fixtures/README.md](fixtures/README.md) describes the shared fixtures and their expected results.
