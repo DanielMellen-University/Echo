@@ -292,6 +292,21 @@ file unchanged during these passes. The format's existing 16 MiB chunk and
 | Read events interactively or compare two complete traces | `view` or `compare`; allow memory for the traces |
 | Inspect a small trace without a native binary | Build the offline browser viewer and select the local file |
 
+## Orbit: floating point, recorded exactly
+
+Simulations may use floating point when every float in a payload or checkpoint uses the canonical encoding: little endian IEEE 754 bits, every NaN normalized to the canonical quiet NaN, and -0.0 normalized to +0.0. The orbit demo is a floating-point simulation built that way, with bodies on springs integrated using only addition and multiplication by exact binary constants, so its checkpoints match on Linux and Windows.
+
+```sh
+./zig-out/bin/echo record --out orbit.echo --demo orbit
+./zig-out/bin/echo replay orbit.echo
+./zig-out/bin/echo record --out orbit-diverged.echo --demo orbit --format 2 --reverse-tie-at 5
+./zig-out/bin/echo compare orbit.echo orbit-diverged.echo
+```
+
+The comparison exits with code 1 at tick 5. For Orbit, the switch reverses the impulse at that tick rather than changing job queue tie breaking. Both recordings must use Orbit's schema.
+
+See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.
+
 ## Record and replay a Relic program
 
 Use a trusted Relic 1.0.53 executable; the build's source revision is pinned in [src/relic/PIN](src/relic/PIN). The runner works with single-file programs and their standard library imports. Make an example file named `example.relic`:
@@ -321,18 +336,3 @@ On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.ex
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-## Floating point and the orbit demo
-
-Simulations may use floating point when every float in a payload or checkpoint uses the canonical encoding: little endian IEEE 754 bits, every NaN normalized to the canonical quiet NaN, and -0.0 normalized to +0.0. The orbit demo is a floating-point simulation built that way, with bodies on springs integrated using only addition and multiplication by exact binary constants, so its checkpoints match on Linux and Windows.
-
-```sh
-./zig-out/bin/echo record --out orbit.echo --demo orbit
-./zig-out/bin/echo replay orbit.echo
-./zig-out/bin/echo record --out orbit-diverged.echo --demo orbit --format 2 --reverse-tie-at 5
-./zig-out/bin/echo compare orbit.echo orbit-diverged.echo
-```
-
-The comparison exits with code 1 at tick 5. For Orbit, the switch reverses the impulse at that tick rather than changing job queue tie breaking. Both recordings must use Orbit's schema.
-
-See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.
