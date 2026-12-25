@@ -75,6 +75,21 @@ You can also inspect the checked-in incomplete and corrupt fixtures to see the r
 ./zig-out/bin/echo inspect fixtures/bad-checksum.echo
 ```
 
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `record` | Run a producer and write a trace file |
+| `inspect` | Classify a trace (complete, incomplete, corrupt) and print its summary or chunk index |
+| `replay` | Re-run a producer against a trace and verify every checkpoint |
+| `compare` | Compare two traces, or two transcripts, and report the first mismatch |
+| `view` | List a trace by tick in the terminal, marking the first mismatch |
+| `bench` | Measure record, replay, and compare throughput (report only, no pass mark) |
+| `version` | Print the Echo version and the default trace format |
+| `help` | Print help for the tool or one command |
+
+Run `echo help <command>` for the options of a single command.
+
 ## What is in a trace
 
 A trace is a header plus a stream of records grouped into chunks. Each record is one of three kinds:
