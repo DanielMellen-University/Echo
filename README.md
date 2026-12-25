@@ -292,6 +292,10 @@ file unchanged during these passes. The format's existing 16 MiB chunk and
 | Read events interactively or compare two complete traces | `view` or `compare`; allow memory for the traces |
 | Inspect a small trace without a native binary | Build the offline browser viewer and select the local file |
 
+## Producers
+
+A producer is the thing being recorded. Echo ships three: the seeded job queue used in the demo above, the Orbit simulation below, and a runner for trusted local Relic programs. Replay needs the same producer that made the trace; compare does not run anything and only needs two traces with matching schemas.
+
 ## Orbit: floating point, recorded exactly
 
 Simulations may use floating point when every float in a payload or checkpoint uses the canonical encoding: little endian IEEE 754 bits, every NaN normalized to the canonical quiet NaN, and -0.0 normalized to +0.0. The orbit demo is a floating-point simulation built that way, with bodies on springs integrated using only addition and multiplication by exact binary constants, so its checkpoints match on Linux and Windows.
@@ -307,7 +311,7 @@ The comparison exits with code 1 at tick 5. For Orbit, the switch reverses the i
 
 See the floating point section of [DESIGN.md](DESIGN.md) for the encoding rules and the orbit schema.
 
-## Record and replay a Relic program
+### Relic programs
 
 Use a trusted Relic 1.0.53 executable; the build's source revision is pinned in [src/relic/PIN](src/relic/PIN). The runner works with single-file programs and their standard library imports. Make an example file named `example.relic`:
 
