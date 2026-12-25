@@ -259,10 +259,9 @@ to replay it. See [Format 2.0](DESIGN.md#format-20).
 ./zig-out/bin/echo compare clean.echo compact.echo
 ```
 
-## Inspect and replay large traces
+## Large traces
 
-`echo inspect` reads verified chunks from a seekable file rather than
-loading the whole trace into memory. `--index` scans again to print the
+`echo inspect` reads verified chunks from a seekable file rather than loading the whole trace into memory, so checking a big file does not need RAM to match. `--index` scans again to print the
 rows after the count. Format 1.0 and 2.0 preserve the same status, offsets
 and digest reporting, including on a truncated or corrupt trace.
 
