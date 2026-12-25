@@ -246,8 +246,7 @@ for the seed, limits, and failure diagnostics.
 
 ## Trace formats
 
-Echo reads both trace formats. Use `record --format 2` to compress the
-chunk stream with deflate and add a whole-file SHA-256 integrity digest.
+Echo reads both trace formats, and compare works across them. Use `record --format 2` to compress the chunk stream with deflate and add a whole-file SHA-256 integrity digest, which is worth it for traces you keep or send to someone.
 Without that option, recordings are format 1.0, which keeps the original
 layout. `echo version` prints `echo 2.0.0 (trace format 1.0)` because
 1.0 is still the default for recording; `inspect` reports the version of
