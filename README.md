@@ -231,9 +231,9 @@ The codes are part of the interface, so scripts can tell a mismatch from a damag
 | 4 | Corrupt trace, schema mismatch, or invalid transcript |
 | 5 | I/O error or out of memory |
 
-## Shared fixtures
+## Testing and fixtures
 
-The fixtures in `fixtures/` were written by `tools/gen_fixtures.py`, an independent Python reference encoder. To regenerate them and verify nothing changed:
+`zig build test` runs the unit and integration tests. The trace fixtures in `fixtures/` were written by `tools/gen_fixtures.py`, a separate Python encoder that shares no code with the Zig reader, so a format bug has to be made twice, the same way, to go unnoticed. To regenerate them and verify nothing changed:
 
 ```sh
 python3 tools/gen_fixtures.py
