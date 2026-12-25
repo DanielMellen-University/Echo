@@ -27,9 +27,9 @@ The screenshot is a real run of the built-in demo: one recording of a seeded job
 - Two viewers: an interactive terminal viewer, and a single offline HTML page that opens traces in a browser with no server.
 - Reader errors are classified, not just reported: incomplete and corrupt traces exit with distinct codes and name the offset where verification stopped.
 
-## Build and test
+## Quick start
 
-You need Zig 0.17.1. CI runs the same version on Linux and Windows.
+You need Zig 0.17.1, the version CI uses on Linux and Windows. There are no other dependencies to fetch.
 
 ```sh
 git clone https://github.com/DanielMellen-University/Echo.git
@@ -38,6 +38,8 @@ zig build
 zig build test
 ./zig-out/bin/echo version
 ```
+
+The last command prints `echo 2.0.0 (trace format 1.0)`. The format number is the default recording format, not the program version; see [Trace formats](#trace-formats). On Windows the binary is `.\zig-out\bin\echo.exe`.
 
 ## First-run demo
 
