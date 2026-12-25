@@ -220,6 +220,8 @@ the output, and what each phase includes.
 
 ## Exit codes
 
+The codes are part of the interface, so scripts can tell a mismatch from a damaged file without parsing output.
+
 | Code | Meaning |
 | --- | --- |
 | 0 | Success or runs match |
