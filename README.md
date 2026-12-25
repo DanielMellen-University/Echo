@@ -332,11 +332,17 @@ Create a file named `input.txt` containing one line, then run:
 
 On Windows, run `.\zig-out\bin\echo.exe` and pass the absolute path to `relic.exe`. Use the same source bytes, stdin bytes, and arguments for replay. Nothing will execute from a trace alone. The trace contains a source fingerprint, not the source file or interpreter path. It does contain the literal arguments, stdin, stdout, stderr, and exit code; do not share it or its transcript without checking those fields. Echo runs your chosen program with your permissions, not in a security sandbox. Comparing two existing Relic traces does not run either program.
 
-## Out of v1
+## Limits
 
-- A bytecode format or security sandbox.
-- Replaying arbitrary programs, OS calls, or thread schedules.
-- Live telemetry, network transport, and hosted storage.
+Echo records the three producers above, and that is the scope. In particular:
+
+- It does not record arbitrary programs, OS calls, or thread schedules. A new kind of simulation needs a producer written for it.
+- Relic recording runs your chosen program with your permissions. It is not a sandbox, and a Relic trace contains the literal arguments, stdin, stdout, and stderr, so check a trace before sharing it.
+- `view` and `compare` load traces into memory. Use `inspect` and `replay --stream` for files too large for that.
+- The browser viewer caps each file at 8 MiB on disk (16 MiB decoded). Larger traces belong in the CLI.
+- Streaming replay needs the input file to stay unchanged while it runs, and simulation state is capped (for example 262,144 waiting job-queue jobs); past a cap it exits with code 4 instead of guessing.
+- Benchmarks are report-only, with no speed threshold.
+- There is no live telemetry, network transport, or hosted storage. A trace is a file you keep.
 
 ## License
 
