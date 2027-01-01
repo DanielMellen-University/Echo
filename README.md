@@ -344,7 +344,6 @@ Echo records the three producers above, and that is the scope. In particular:
 - [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md): what changed in 2.0.0 and how to upgrade; see also the [changelog](CHANGELOG.md) and the [1.0.0 notes](docs/releases/v1.0.0.md).
 - [fixtures/README.md](fixtures/README.md): the shared fixtures and their expected results.
 - [docs/benchmarks.md](docs/benchmarks.md): how to run and read `echo bench`.
-- [BACKLOG.md](BACKLOG.md): milestones and what is planned next.
 
 ## License
 
